@@ -43,7 +43,8 @@ function showToast(message, type = 'success') {
 // ============================================================
 // 2. ESTADO DEL FORMULARIO (cambios sin guardar)
 // ============================================================
-const CAMPOS      = ['diapago1', 'diapago2', 'diapago3', 'min-reembolso'];
+// (01-dic) El monto se compara por el campo oculto (solo dígitos), no por el visible con puntos
+const CAMPOS      = ['diapago1', 'diapago2', 'diapago3', 'min-reembolso-val'];
 const CAMPOS_DIA  = ['diapago1', 'diapago2', 'diapago3'];
 const MAX_DIAS    = 3;
 const NOMBRES_DIA = { 1: 'Lunes', 2: 'Martes', 3: 'Miércoles', 4: 'Jueves', 5: 'Viernes', 6: 'Sábado' };
@@ -118,6 +119,161 @@ function updateWeekStrip() {
             ? seleccionados.map(n => NOMBRES_DIA[n]).join(' · ')
             : 'Sin definir';
     }
+
+    // (01-dic) Mini semana de la tarjeta de resumen
+    document.querySelectorAll('#kpi-semana .pmt-cc-week-day').forEach(el => {
+        el.classList.toggle('on', seleccionados.includes(parseInt(el.dataset.dia, 10)));
+    });
+
+    renderProximasFechas(seleccionados);
+}
+
+// ============================================================
+// 3.1 (01-dic) PRÓXIMAS FECHAS DE PAGO
+// ------------------------------------------------------------
+// Misma regla de Cronograma de pagos: se programa desde hoy, solo en los
+// días de pago y nunca en un festivo. Los festivos (próximos 6 meses) los
+// inyecta pmtros_tescxp.php en festivosPmt. Se recalcula al marcar o
+// desmarcar un día, antes de guardar, para ver el efecto del cambio.
+// ============================================================
+const PROXIMAS_FECHAS = 6;
+const DIA_CORTO = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+const DIA_LARGO = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const MES_CORTO = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const MES_LARGO = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+function escapeHtml(str) {
+    return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+
+// Fecha local en 'YYYY-MM-DD' (toISOString usa UTC: en la noche de Colombia daría el día siguiente)
+function isoLocal(f) {
+    return `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`;
+}
+
+function festivos() {
+    return (typeof festivosPmt !== 'undefined' && festivosPmt) ? festivosPmt : {};
+}
+
+// Próximas fechas (desde hoy) que caen en los días elegidos. Incluye las que son
+// festivo, marcadas, para avisar que ese día no se podrá programar.
+function proximasFechas(dias, cuantas) {
+    const out = [];
+    if (!dias.length) return out;
+    const f = new Date();
+    f.setHours(0, 0, 0, 0);
+    for (let i = 0; i < 120 && out.length < cuantas; i++) {
+        const js  = f.getDay();                 // 0 = domingo
+        const dia = js === 0 ? 7 : js;          // 1 = lunes ... 7 = domingo
+        if (dias.includes(dia)) {
+            const iso = isoLocal(f);
+            out.push({ fecha: new Date(f), iso, festivo: festivos()[iso] || null });
+        }
+        f.setDate(f.getDate() + 1);
+    }
+    return out;
+}
+
+function esHoy(fecha) { return isoLocal(fecha) === isoLocal(new Date()); }
+
+// Calendario de las próximas 2 semanas, en 6 columnas (lunes a sábado) que
+// quedan justo debajo de las fichas de los días. Cada celda es una fecha:
+//   pago     → día elegido, desde hoy y no festivo (se podrá programar)
+//   festivo  → día elegido que cae en festivo (no se podrá programar)
+//   pasado   → ya pasó esta semana
+//   (sin clase) → no es día de pago
+function renderCalendario(dias) {
+    const grid = document.getElementById('pmt-cal-grid');
+    if (!grid) return;
+    const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+    const lunes = new Date(hoy);
+    const js = hoy.getDay();                           // 0 = domingo
+    lunes.setDate(hoy.getDate() - (js === 0 ? 6 : js - 1));
+    if (js === 0) lunes.setDate(lunes.getDate() + 7);  // domingo: arranca la semana que viene
+
+    let html = '';
+    for (let semana = 0; semana < 2; semana++) {
+        for (let d = 0; d < 6; d++) {                  // lunes (0) a sábado (5)
+            const f = new Date(lunes);
+            f.setDate(lunes.getDate() + semana * 7 + d);
+            const iso     = isoLocal(f);
+            const festivo = festivos()[iso] || null;
+            const esPago  = dias.includes(d + 1);
+            const pasado  = f < hoy;
+            const clases  = ['pmt-cal-dia'];
+            let titulo    = `${DIA_LARGO[f.getDay()]} ${f.getDate()} de ${MES_LARGO[f.getMonth()]}`;
+            if (pasado)                 { clases.push('pasado');  titulo += ' · ya pasó'; }
+            else if (esPago && festivo) { clases.push('festivo'); titulo += ` · festivo (${festivo}): no se pueden programar pagos`; }
+            else if (esPago)            { clases.push('pago');    titulo += ' · se pueden programar pagos'; }
+            else if (festivo)           { clases.push('festivo-libre'); titulo += ` · festivo (${festivo})`; }
+            else                        { titulo += ' · no es día de pago'; }
+            if (iso === isoLocal(hoy)) clases.push('hoy');
+            html += `<span class="${clases.join(' ')}" title="${escapeHtml(titulo)}">`
+                  + `${iso === isoLocal(hoy) ? '<small>Hoy</small>' : ''}<b>${f.getDate()}</b> ${MES_CORTO[f.getMonth()]}`
+                  + `${esPago && festivo && !pasado ? ' <i class="fas fa-flag"></i>' : ''}</span>`;
+        }
+    }
+    grid.innerHTML = html;
+}
+
+function renderProximasFechas(dias) {
+    const nota = document.getElementById('pmt-proximas-nota');
+    const kpi  = document.getElementById('kpi-proximo');
+    const fechas = proximasFechas(dias, PROXIMAS_FECHAS);
+
+    // Tarjeta de resumen: el próximo día en que SÍ se puede programar (no festivo)
+    const proximo = fechas.find(x => !x.festivo);
+    if (kpi) {
+        kpi.innerHTML = proximo
+            ? `<i class="fas fa-calendar-day"></i><span>Próximo pago: <b>${esHoy(proximo.fecha) ? 'hoy, ' : ''}${DIA_LARGO[proximo.fecha.getDay()]} ${proximo.fecha.getDate()} de ${MES_LARGO[proximo.fecha.getMonth()]}</b></span>`
+            : '';
+    }
+
+    renderCalendario(dias);
+
+    if (!nota) return;
+    // Nota (una línea): festivos en día de pago dentro del calendario, o cuántos días faltan
+    const hasta = new Date(); hasta.setDate(hasta.getDate() + 14);
+    const fest  = fechas.filter(x => x.festivo && x.fecha <= hasta);
+    if (!dias.length) {
+        nota.className = 'pmt-proximas-nota';
+        nota.textContent = 'Elija los días de pago: en el calendario verá en qué fechas se podrán programar pagos.';
+    } else if (fest.length) {
+        const m = fest.map(x => `${DIA_LARGO[x.fecha.getDay()]} ${x.fecha.getDate()} de ${MES_LARGO[x.fecha.getMonth()]} (${escapeHtml(x.festivo)})`).join(', ');
+        nota.className = 'pmt-proximas-nota aviso';
+        nota.innerHTML = `<i class="fas fa-flag"></i><span>Festivo: ${m}. Ese día no se podrán programar pagos.</span>`;
+    } else if (dias.length < MAX_DIAS) {
+        const faltan = MAX_DIAS - dias.length;
+        nota.className = 'pmt-proximas-nota';
+        nota.textContent = `Falta${faltan === 1 ? '' : 'n'} ${faltan} día${faltan === 1 ? '' : 's'} por elegir.`;
+    } else {
+        nota.className = 'pmt-proximas-nota';
+        nota.textContent = '';
+    }
+}
+
+// ============================================================
+// 3.2 (01-dic) MONTO CON PUNTOS DE MILES
+// El campo visible muestra 500.000; el oculto (txt_min_reembolso) guarda
+// solo los dígitos, que es lo que valida y recibe el servidor.
+// ============================================================
+const MAX_DIGITOS_REEMBOLSO = 8;   // hasta 99.999.999 (misma regla del servidor)
+
+function formatoMiles(digitos) {
+    return digitos ? Number(digitos).toLocaleString('es-CO') : '';
+}
+
+function pintarReembolso() {
+    setVal('min-reembolso', formatoMiles(val('min-reembolso-val')));
+}
+
+function onInputReembolso(e) {
+    const campo   = e.target;
+    const digitos = campo.value.replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, MAX_DIGITOS_REEMBOLSO);
+    setVal('min-reembolso-val', digitos);
+    campo.value = formatoMiles(digitos);
+    marcarEstado();
 }
 
 function toggleDia(dia) {
@@ -158,11 +314,12 @@ function initPmtrosModule() {
         dayEl.addEventListener('click', () => toggleDia(parseInt(dayEl.dataset.dia, 10)));
     });
 
-    document.getElementById('min-reembolso')?.addEventListener('input', marcarEstado);
+    document.getElementById('min-reembolso')?.addEventListener('input', onInputReembolso);
 
     // ---------- RESTABLECER ----------
     document.getElementById('btn-reset-pmtros')?.addEventListener('click', () => {
         CAMPOS.forEach(id => setVal(id, snapshotInicial[id]));
+        pintarReembolso();
         clearAllFieldErrors();
         updateWeekStrip();
         marcarEstado();
@@ -210,7 +367,7 @@ function initPmtrosModule() {
                 }
 
                 // KPI: reembolso
-                const reembolso = parseFloat(val('min-reembolso')) || 0;
+                const reembolso = parseFloat(val('min-reembolso-val')) || 0;
                 const kpiReembolso = document.getElementById('kpi-reembolso');
                 if (kpiReembolso) kpiReembolso.textContent = '$' + reembolso.toLocaleString('es-CO');
 

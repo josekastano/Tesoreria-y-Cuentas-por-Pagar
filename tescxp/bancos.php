@@ -26,6 +26,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Content-Type: application/json');
     $respuesta = ['success' => false, 'message' => '', 'errors' => []];
 
+    // ---------- LISTA BLANCA (librería común erpadso/lib, paso 4) ----------
+    // Primero se valida el FORMATO de todo lo que llega y solo después se
+    // convierte con (int)/(float) o se manda a la base. Un campo vacío pasa
+    // aquí: lo obligatorio lo sigue validando cada acción más abajo.
+    // a) Datos que no digita el usuario (ocultos): aviso general.
+    $err_formato = erp_errores_formato([
+        'hid_edit_id_banco'   => ['sigla', 'err-hid-banco', 'Banco no válido.'],
+        'hid_toggle_id_banco' => ['sigla', 'err-hid-banco', 'Banco no válido.'],
+        'hid_del_id_banco'    => ['sigla', 'err-hid-banco', 'Banco no válido.'],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['message'] = reset($err_formato);
+        echo json_encode($respuesta);
+        exit;
+    }
+    // b) Campos del formulario: el error sale debajo de cada campo.
+    $err_formato = erp_errores_formato([
+        'txt_id_banco'       => ['sigla', 'err-new-id', 'El código solo admite letras, números y los signos . - &'],
+        'txt_nom_banco'      => ['nombre', 'err-new-nombre', erp_msg_lista_blanca('El nombre del banco', 'nombre')],
+        'txt_edit_nom_banco' => ['nombre', 'err-edit-nombre', erp_msg_lista_blanca('El nombre del banco', 'nombre')],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['errors'] = $err_formato;
+        echo json_encode($respuesta);
+        exit;
+    }
+
     try {
         // ---------- NUEVO BANCO ----------
         if (isset($_POST['btn_nuevo'])) {
@@ -148,12 +177,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
 
     } catch (Exception $e) {
-        $mensaje = limpiar_error_pgsql($e->getMessage());
-        if (empty($mensaje)) {
-            $mensaje = $e->getMessage();
-        }
+        $mensaje = erp_limpiar_error_pg($e);   // librería común: mensaje claro, detalle técnico al log
         // Llave primaria duplicada -> código de banco repetido
-        if (stripos($mensaje, 'duplicate key') !== false || stripos($mensaje, 'llave duplicada') !== false) {
+        if ($e->getCode() === '23505') {
             $mensaje = 'Ya existe un banco registrado con ese código.';
         }
         $respuesta['message'] = $mensaje;
@@ -243,7 +269,7 @@ ob_start();
         <div class="filter-row">
             <div class="search-wrapper">
                 <span class="search-icon"><i class="fas fa-search"></i></span>
-                <input type="search" id="banco-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por código o nombre...">
+                <input type="search" id="banco-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por código o nombre..." data-texto="busqueda">
             </div>
             <div class="filter-toggle-group" role="group" aria-label="Estado" data-para="banco-filtro-estado">
                 <button type="button" class="filter-toggle active" data-valor="all" aria-pressed="true">Todos <span class="count" id="ban-cnt-all"></span></button>
@@ -290,12 +316,12 @@ ob_start();
                 <input type="hidden" name="btn_nuevo" value="1">
                 <div class="form-field">
                     <label class="form-label">Código del banco <span class="required">*</span></label>
-                    <input type="text" id="new-id-banco" name="txt_id_banco" class="form-input" placeholder="Ej: 0001234" minlength="6" maxlength="10">
+                    <input type="text" id="new-id-banco" name="txt_id_banco" class="form-input" placeholder="Ej: 0001234" minlength="6" maxlength="10" data-texto="sigla" data-error="err-new-id">
                     <span class="field-error" id="err-new-id"></span>
                 </div>
                 <div class="form-field">
                     <label class="form-label">Nombre del banco <span class="required">*</span></label>
-                    <input type="text" id="new-nom-banco" name="txt_nom_banco" class="form-input" placeholder="Ej: Bancolombia" minlength="4" maxlength="50">
+                    <input type="text" id="new-nom-banco" name="txt_nom_banco" class="form-input" placeholder="Ej: Bancolombia" minlength="4" maxlength="50" data-texto="nombre" data-error="err-new-nombre">
                     <span class="field-error" id="err-new-nombre"></span>
                 </div>
                 <div class="form-field">
@@ -334,7 +360,7 @@ ob_start();
                 </div>
                 <div class="form-field">
                     <label class="form-label">Nombre del banco <span class="required">*</span></label>
-                    <input type="text" id="edit-nom-banco" name="txt_edit_nom_banco" class="form-input" minlength="4" maxlength="50">
+                    <input type="text" id="edit-nom-banco" name="txt_edit_nom_banco" class="form-input" minlength="4" maxlength="50" data-texto="nombre" data-error="err-edit-nombre">
                     <span class="field-error" id="err-edit-nombre"></span>
                 </div>
                 <div class="form-field">

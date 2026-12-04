@@ -12,8 +12,81 @@
    ============================================================ */
 
 /* ---- Lista ---- */
-#mod-archivo-plano .ap-hint-seccion { margin: -6px 0 16px; }
-#mod-archivo-plano .ap-hint-seccion[hidden] { display: none; }
+
+/* ---- Alertas de seguridad (banner, pestañas, filtro y fila) ----
+   Solo aparecen si hay alertas ACTIVAS: inconsistencias del banco o descargas
+   distintas a la foto en un archivo que aún tiene líneas sin respuesta. */
+#mod-archivo-plano .ap-banner-seg {
+    display: flex; align-items: center; gap: 14px; margin: 0 0 14px; padding: 12px 16px;
+    background: var(--erp-surface); border-radius: 14px;
+    border: 1px solid color-mix(in srgb, var(--erp-danger) 30%, var(--erp-surface));
+    border-left: 4px solid var(--erp-danger-strong);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--erp-danger) 8%, transparent);
+}
+#mod-archivo-plano .ap-banner-seg[hidden] { display: none; }
+#mod-archivo-plano .ap-banner-seg-ico {
+    width: 40px; height: 40px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-danger-bg); color: var(--erp-danger-strong); font-size: 17px;
+}
+#mod-archivo-plano .ap-banner-seg-txt { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#mod-archivo-plano .ap-banner-seg-txt b { font-size: 14px; font-weight: 700; color: var(--erp-danger-ink); }
+#mod-archivo-plano .ap-banner-seg-txt span { font-size: 12.5px; line-height: 1.45; color: var(--erp-sub); }
+#mod-archivo-plano .ap-banner-seg-acciones { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+#mod-archivo-plano .ap-banner-seg-ir {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; cursor: pointer;
+    background: var(--erp-surface); border: 1px solid color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface));
+    font: 600 12.5px var(--erp-font); color: var(--erp-danger-ink); transition: background .18s;
+}
+#mod-archivo-plano .ap-banner-seg-ir b {
+    min-width: 20px; padding: 0 6px; border-radius: 999px; text-align: center;
+    background: var(--erp-danger-strong); color: var(--erp-surface); font-size: 11px; font-weight: 800;
+}
+#mod-archivo-plano .ap-banner-seg-ir i { font-size: 10.5px; }
+#mod-archivo-plano .ap-banner-seg-ir:hover { background: var(--erp-danger-bg); }
+#mod-archivo-plano .ap-banner-seg-ir:focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 2px; }
+
+/* Etiqueta en la pestaña de sección */
+#mod-archivo-plano .ap-tab-seg {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 20px;
+    background: var(--erp-danger-strong); color: var(--erp-surface); font-size: 11px; font-weight: 700;
+}
+#mod-archivo-plano .ap-tab-seg[hidden] { display: none; }
+#mod-archivo-plano .ap-tab-seg i { font-size: 9.5px; }
+
+/* Filtro "Con alertas" */
+#mod-archivo-plano .ap-filtro-alertas[hidden] { display: none; }
+#mod-archivo-plano .ap-filtro-alertas { color: var(--erp-danger-ink); }
+#mod-archivo-plano .ap-filtro-alertas i { font-size: 11px; margin-right: 2px; }
+#mod-archivo-plano .ap-filtro-alertas .count { background: var(--erp-danger-bg); color: var(--erp-danger-ink); }
+#mod-archivo-plano .ap-filtro-alertas.active { background: var(--erp-danger-strong); border-color: var(--erp-danger-strong); color: var(--erp-surface); }
+#mod-archivo-plano .ap-filtro-alertas.active .count { background: color-mix(in srgb, var(--erp-surface) 25%, transparent); color: var(--erp-surface); }
+
+/* Fila con alerta activa: franja roja a la izquierda */
+#mod-archivo-plano tr.ap-fila-alerta > td:first-child { box-shadow: inset 4px 0 0 var(--erp-danger-strong); }
+
+/* Botones de alerta debajo del estado (abren el detalle en su pestaña) */
+#mod-archivo-plano :is(.ap-seg-alerta, .ap-seg-nota) {
+    display: inline-flex; align-items: center; gap: 5px; margin-top: 5px; padding: 2px 9px; border-radius: 999px; cursor: pointer;
+    font: 700 11px var(--erp-font); white-space: nowrap; transition: background .18s;
+}
+#mod-archivo-plano .ap-seg-alerta {
+    background: var(--erp-danger-bg); color: var(--erp-danger-ink);
+    border: 1px solid color-mix(in srgb, var(--erp-danger) 30%, var(--erp-surface));
+}
+#mod-archivo-plano .ap-seg-alerta:hover { background: color-mix(in srgb, var(--erp-danger) 18%, var(--erp-surface)); }
+#mod-archivo-plano .ap-seg-nota { background: none; border: 1px solid var(--erp-line); color: var(--erp-muted); font-weight: 600; }
+#mod-archivo-plano .ap-seg-nota:hover { background: var(--erp-subtle-2); color: var(--erp-sub); }
+#mod-archivo-plano :is(.ap-seg-alerta, .ap-seg-nota) i { font-size: 9.5px; }
+#mod-archivo-plano :is(.ap-seg-alerta, .ap-seg-nota):focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 2px; }
+
+@media (max-width: 760px) {
+    /* Ícono al lado del texto; los botones de sección debajo del texto */
+    #mod-archivo-plano .ap-banner-seg { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px 12px; padding: 12px 14px; }
+    #mod-archivo-plano .ap-banner-seg[hidden] { display: none; }
+    #mod-archivo-plano .ap-banner-seg-ico { width: 34px; height: 34px; font-size: 15px; }
+    #mod-archivo-plano .ap-banner-seg-acciones { grid-column: 2; }
+}
+
 #mod-archivo-plano .tcx-estado { display: flex; flex-direction: column; align-items: flex-start; }
 /* Archivo ya generado: en lugar del botón de editar se muestra un candado */
 #mod-archivo-plano .accion-bloqueada {
@@ -29,106 +102,310 @@
 }
 
 /* ============================================
-   MODAL NUEVO ARCHIVO PLANO: DOS COLUMNAS
-   Izquierda: datos del archivo. Derecha: cronograma y proveedores.
-   La columna derecha no aporta altura (height: 0 + min-height: 100%):
-   la fija la izquierda, y la lista de proveedores usa su propio scroll.
-   Así el modal no crece con la cantidad de proveedores ni pide scroll.
+   MODAL NUEVO ARCHIVO PLANO (#modal-new-archivo)
+   (01-dic) TAMAÑO FIJO: la ventana mide siempre lo mismo, haya 1 o 50
+   proveedores en el cronograma, con o sin nóminas, con o sin avisos:
+   1) Datos del archivo en una fila (cada campo con UNA línea de ayuda).
+   2) Cronograma pendiente y «¿Qué se paga?» lado a lado (selectores).
+   3) Barra de alto fijo: resumen (pagos, proveedores, total) y avisos cortos.
+   4) Tabla de proveedores: encabezado + 4 filas de alto fijo por página
+      (filas vacías al final); el paginador va en el pie.
+   Los textos largos se cortan con «…» y se leen completos al pasar el mouse.
    ============================================ */
-#modal-new-archivo .modal-box.modal-box-xl { max-width: 1200px; }
-#modal-detail .modal-box.modal-box-lg { max-width: 760px; }
 
-.erp-modal .ap-layout {
-    display: grid;
-    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
-    gap: 28px;
+#modal-new-archivo .modal-box.ap-nuevo-box {
+    width: min(1180px, calc(100vw - 32px)); max-width: min(1180px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px);
+    display: flex; flex-direction: column; overflow: hidden;
+}
+#modal-new-archivo .ap-nuevo-box > :is(.modal-header, .modal-footer) { flex-shrink: 0; }
+#modal-new-archivo .ap-nuevo-body {
+    flex: 1 1 auto; min-height: 0;
+    padding: 16px 24px 14px; background: var(--erp-surface);
+    overflow-y: auto;                /* respaldo solo para pantallas muy bajas */
+    overscroll-behavior: contain;
+}
+#modal-new-archivo .ap-nuevo { display: flex; flex-direction: column; gap: 14px; }
+#modal-new-archivo .ap-bloque { min-width: 0; }
+#modal-new-archivo .ap-bloque-pagos { padding-top: 14px; border-top: 1px solid var(--erp-line); }
+
+/* ---- 1. Datos del archivo: cuatro columnas (la cuenta, más ancha) ---- */
+#modal-new-archivo .ap-datos-grid {
+    display: grid; grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr));
+    gap: 0 16px; align-items: start;
+}
+#modal-new-archivo .form-field { margin-bottom: 0; min-width: 0; }
+/* Etiquetas a la misma altura aunque la de la cuenta lleve "Nueva cuenta" */
+#modal-new-archivo .form-label { display: flex; align-items: center; gap: 4px; height: 20px; margin-bottom: 6px; white-space: nowrap; }
+#modal-new-archivo .label-row { height: 20px; margin-bottom: 6px; }
+#modal-new-archivo .label-row .form-label { margin-bottom: 0; }
+#modal-new-archivo .btn-link-inline { padding-top: 0; padding-bottom: 0; line-height: 20px; }
+#modal-new-archivo .form-input { height: 40px; }
+/* Ayuda bajo cada campo: una línea fija */
+#modal-new-archivo .ap-datos-grid .field-hint {
+    display: block; height: 16px; margin-top: 5px; line-height: 16px;
+    font-size: 11px; color: var(--erp-muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#modal-new-archivo .ap-empresa { font-weight: 600; }
+
+/* ---- 2. Cronograma y qué se paga ---- */
+#modal-new-archivo .ap-pagos-grid {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 16px;
+    margin-bottom: 12px;
+}
+#modal-new-archivo .ap-campo-crono { max-width: none; margin-bottom: 0; }
+#modal-new-archivo #ap-origen-sel:disabled { color: var(--erp-sub); background: var(--erp-subtle); opacity: 1; cursor: default; }
+
+/* ---- 3. Barra: resumen a la izquierda, avisos a la derecha (alto fijo) ---- */
+#modal-new-archivo .ap-barra {
+    height: 34px; margin-bottom: 8px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+#modal-new-archivo .ap-resumen { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; }
+#modal-new-archivo .ap-resumen-dato {
+    display: inline-flex; align-items: baseline; gap: 4px; padding: 4px 11px; border-radius: 999px;
+    border: 1px solid var(--erp-line); font-size: 12px; color: var(--erp-sub); white-space: nowrap;
+}
+#modal-new-archivo .ap-resumen-dato b { font-weight: 800; color: var(--erp-strong); }
+#modal-new-archivo .ap-resumen-total { display: inline-flex; align-items: baseline; gap: 8px; margin-left: 4px; padding-left: 12px; border-left: 1px solid var(--erp-line); white-space: nowrap; }
+#modal-new-archivo .ap-resumen-total small { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted); }
+#modal-new-archivo .ap-resumen-total b { font-size: 17px; font-weight: 800; color: var(--erp-primary); font-variant-numeric: tabular-nums; }
+#modal-new-archivo .ap-avisos { display: flex; flex-wrap: nowrap; gap: 6px; min-width: 0; overflow: hidden; margin-left: auto; }
+#modal-new-archivo .ap-aviso-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; cursor: help;
+    background: var(--erp-warning-bg); color: var(--erp-warning-ink);
+    border: 1px solid color-mix(in srgb, var(--erp-warning) 40%, var(--erp-surface));
+    font-size: 11.5px; font-weight: 700; white-space: nowrap;
+}
+#modal-new-archivo .ap-aviso-chip i { font-size: 10.5px; }
+#modal-new-archivo .ap-aviso-chip.mal { background: var(--erp-danger-bg); color: var(--erp-danger-ink); border-color: color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface)); }
+#modal-new-archivo .ap-aviso-chip.info { background: var(--erp-soft); color: var(--erp-primary-strong); border-color: color-mix(in srgb, var(--erp-primary) 30%, var(--erp-surface)); }
+
+/* ---- 4. Área de la tabla (alto fijo): la tabla o el mensaje en su lugar ---- */
+#modal-new-archivo .ap-area { height: calc(30px + 4 * 56px + 2px); }
+#modal-new-archivo .ap-pagos-msg {
+    display: flex; align-items: flex-start; gap: 10px;
+    border-radius: 12px; font-size: 12.5px; line-height: 1.5;
+}
+#modal-new-archivo .ap-pagos-msg :is(p, ul) { margin: 0; }
+#modal-new-archivo .ap-pagos-msg:is(.vacio, .cargando, .error) {
+    box-sizing: border-box; height: 100%;
+    flex-direction: column; align-items: center; justify-content: center;
+    padding: 20px 16px; text-align: center; color: var(--erp-muted);
+    border: 1.5px dashed var(--erp-line);
+}
+#modal-new-archivo .ap-pagos-msg:is(.vacio, .cargando, .error) > i {
+    width: 46px; height: 46px; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 18px;
+}
+#modal-new-archivo .ap-pagos-msg.error { color: var(--erp-danger-ink); border-color: color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface)); }
+#modal-new-archivo .ap-pagos-msg.error > i { background: var(--erp-danger-bg); color: var(--erp-danger-strong); }
+
+/* Tabla de proveedores: encabezado + 4 filas de 56px, separadas por líneas */
+#modal-new-archivo .ap-prov-tabla {
+    --ap-cols: minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1.35fr) minmax(130px, auto);
+    box-sizing: border-box; height: 100%;
+    overflow: hidden; overflow: clip;
+    border: 1px solid var(--erp-line); border-radius: 14px; background: var(--erp-surface);
+}
+#modal-new-archivo .ap-prov-cab,
+#modal-new-archivo .ap-prov-fila {
+    display: grid; grid-template-columns: var(--ap-cols); align-items: center; gap: 18px; padding: 0 18px;
+}
+#modal-new-archivo .ap-prov-cab {
+    height: 30px; background: var(--erp-subtle); border-bottom: 1px solid var(--erp-line);
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+#modal-new-archivo .ap-prov-cab .der { text-align: right; }
+#modal-new-archivo .ap-prov-fila {
+    box-sizing: border-box; height: 56px;
+    border-bottom: 1px solid var(--erp-line);
+    transition: background .15s;
+}
+#modal-new-archivo .ap-prov-fila[hidden] { display: none; }
+#modal-new-archivo .ap-prov-fila:last-child { border-bottom: 0; }
+#modal-new-archivo .ap-prov-fila:not(.ap-prov-vacia):hover { background: color-mix(in srgb, var(--erp-primary) 3%, var(--erp-surface)); }
+#modal-new-archivo .ap-prov-fila.sin-cuenta { background: color-mix(in srgb, var(--erp-danger-bg) 45%, var(--erp-surface)); box-shadow: inset 4px 0 0 var(--erp-danger-strong); }
+
+/* Proveedor: iniciales + nombre + documento (una línea cada uno) */
+#modal-new-archivo .ap-prov-quien { display: flex; align-items: center; gap: 12px; min-width: 0; }
+#modal-new-archivo .ap-prov-ini {
+    width: 34px; height: 34px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 12px; font-weight: 800;
+}
+#modal-new-archivo .sin-cuenta .ap-prov-ini { background: var(--erp-danger-bg); color: var(--erp-danger-strong); }
+#modal-new-archivo .ap-prov-nom { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-new-archivo .ap-prov-nom b { font-size: 13px; font-weight: 700; line-height: 1.35; color: var(--erp-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#modal-new-archivo .ap-prov-nom small { font-size: 11.5px; color: var(--erp-muted); font-variant-numeric: tabular-nums; }
+
+/* Facturas y cuotas: la primera + «+N»; al hacer clic se abre el panel con todas */
+#modal-new-archivo .ap-prov-cuotas {
+    /* es un botón: se quita su apariencia */
+    font: inherit; color: inherit; background: none; border: 1px solid transparent; margin: 0 0 0 -6px;
+    display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; min-width: 0; overflow: hidden;
+    padding: 4px 6px; border-radius: 10px; cursor: pointer; text-align: left;
+    transition: background .15s, border-color .15s;
+}
+#modal-new-archivo .ap-prov-cuotas:hover,
+#modal-new-archivo .ap-prov-cuotas.abierto { background: var(--erp-soft); border-color: color-mix(in srgb, var(--erp-primary) 30%, var(--erp-surface)); }
+#modal-new-archivo .ap-prov-cuotas:focus-visible { outline: 2px solid var(--erp-primary); outline-offset: 1px; }
+#modal-new-archivo .ap-ver-cuotas {
+    width: 22px; height: 22px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%;
+    color: var(--erp-primary); font-size: 10.5px; opacity: .55; transition: opacity .15s;
+}
+#modal-new-archivo .ap-prov-cuotas:hover .ap-ver-cuotas,
+#modal-new-archivo .ap-prov-cuotas.abierto .ap-ver-cuotas { opacity: 1; }
+#modal-new-archivo .ap-chip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+    background: var(--erp-surface); border: 1px solid var(--erp-line);
+    font-size: 11px; font-weight: 600; color: var(--erp-sub); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+#modal-new-archivo .ap-chip.reintento {
+    background: var(--erp-warning-bg); color: var(--erp-warning-ink);
+    border-color: color-mix(in srgb, var(--erp-warning) 40%, var(--erp-surface));
+}
+#modal-new-archivo .ap-chip.reintento i { font-size: 9.5px; }
+#modal-new-archivo .ap-chip-mas { background: var(--erp-subtle-2); border-color: transparent; color: var(--erp-sub); font-weight: 800; }
+
+/* Cuenta destino: única (texto), varias (lista) o ninguna */
+#modal-new-archivo .ap-prov-cuenta { display: flex; align-items: center; gap: 10px; min-width: 0; }
+#modal-new-archivo .ap-banco-ico {
+    width: 30px; height: 30px; flex-shrink: 0; display: grid; place-items: center; border-radius: 9px;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 12px;
+}
+#modal-new-archivo .ap-cuenta-txt { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-new-archivo .ap-cuenta-txt b { font-size: 12.5px; font-weight: 700; color: var(--erp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#modal-new-archivo .ap-cuenta-txt small { font-size: 11.5px; color: var(--erp-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#modal-new-archivo .ap-cuenta-sel { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#modal-new-archivo .ap-cuenta-sel small { font-size: 10.5px; color: var(--erp-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#modal-new-archivo .ap-cuenta-select { width: 100%; height: 32px; padding-top: 4px; padding-bottom: 4px; font-size: 12.5px; }
+#modal-new-archivo .ap-sin-cuenta {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px;
+    background: var(--erp-danger-bg); color: var(--erp-danger-ink); font-size: 11.5px; font-weight: 700; white-space: nowrap;
 }
 
-.erp-modal .ap-col { min-width: 0; }
+/* Valor */
+#modal-new-archivo .ap-prov-valor { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; text-align: right; }
+#modal-new-archivo .ap-prov-valor b { font-size: 14px; font-weight: 800; color: var(--erp-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#modal-new-archivo .ap-prov-valor small { font-size: 11px; color: var(--erp-muted); }
 
-.erp-modal .ap-col-pagos {
-    display: flex;
-    flex-direction: column;
-    height: 0;
-    min-height: 100%;
-    padding-left: 28px;
-    border-left: 1px solid var(--erp-line);
+/* ---- (01-dic) Panel «todas las cuotas» del proveedor (flota encima de la tabla) ---- */
+#modal-new-archivo .modal-box.ap-nuevo-box { position: relative; }
+#modal-new-archivo .ap-cuotas-pop {
+    position: absolute; z-index: 30;
+    width: min(460px, calc(100% - 24px));
+    background: var(--erp-surface);
+    border: 1px solid var(--erp-line-strong);
+    border-radius: 14px;
+    box-shadow: 0 18px 40px color-mix(in srgb, var(--erp-strong) 22%, transparent);
+    overflow: hidden;
+}
+#modal-new-archivo .ap-cuotas-pop[hidden] { display: none; }
+#modal-new-archivo .ap-pop-cab {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    padding: 12px 14px 10px; border-bottom: 1px solid var(--erp-line);
+}
+#modal-new-archivo .ap-pop-cab > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#modal-new-archivo .ap-pop-cab b { font-size: 13.5px; font-weight: 800; color: var(--erp-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#modal-new-archivo .ap-pop-cab small { font-size: 11.5px; color: var(--erp-muted); }
+#modal-new-archivo .ap-pop-cerrar {
+    flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%; border: 0; cursor: pointer;
+    background: var(--erp-subtle); color: var(--erp-sub); font-size: 12px;
+}
+#modal-new-archivo .ap-pop-cerrar:hover { background: var(--erp-subtle-2); color: var(--erp-strong); }
+/* Lista: hasta 7 cuotas a la vista; si son más, se desplaza solo el panel */
+#modal-new-archivo .ap-pop-lista { max-height: calc(28px + 7 * 36px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+#modal-new-archivo .ap-pop-fila {
+    display: grid; grid-template-columns: 1fr 1.5fr 1fr 1.1fr; align-items: center; gap: 10px;
+    height: 36px; padding: 0 14px; border-bottom: 1px solid var(--erp-line);
+    font-size: 12.5px; color: var(--erp-text); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+#modal-new-archivo .ap-pop-fila:last-child { border-bottom: 0; }
+#modal-new-archivo .ap-pop-fila .der { text-align: right; }
+#modal-new-archivo .ap-pop-fila b { font-weight: 700; color: var(--erp-strong); }
+#modal-new-archivo .ap-pop-th {
+    position: sticky; top: 0; height: 28px; background: var(--erp-subtle);
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+#modal-new-archivo .ap-pop-fila.reintento { background: color-mix(in srgb, var(--erp-warning-bg) 60%, var(--erp-surface)); }
+#modal-new-archivo .ap-pop-fila em {
+    font-style: normal; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+    background: var(--erp-warning-bg); color: var(--erp-warning-ink); font-size: 10px; font-weight: 800;
+}
+#modal-new-archivo .ap-pop-fila em i { font-size: 9px; }
+#modal-new-archivo .ap-pop-pie {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 14px; background: var(--erp-subtle); border-top: 1px solid var(--erp-line);
+}
+#modal-new-archivo .ap-pop-pie span { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--erp-muted); }
+#modal-new-archivo .ap-pop-pie b { font-size: 15px; font-weight: 800; color: var(--erp-primary); font-variant-numeric: tabular-nums; }
+
+/* Nómina elegida: una fila de resumen arriba del área */
+#modal-new-archivo .ap-nom-resumen {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px;
+    height: 64px; padding: 0 18px; border-bottom: 1px solid var(--erp-line);
 }
 
-/* Empresa de la cuenta de origen (sale de tab_pmtros_grales, no se digita) */
-.erp-modal .ap-empresa {
-    display: block;
-    margin-top: 5px; padding-left: 16px;
-    font-size: 11px; font-weight: 600;
-    color: var(--erp-muted);
+#modal-new-archivo .ap-nom-nota {
+    height: calc(100% - 64px); box-sizing: border-box; padding: 16px 24px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center;
 }
-
-.erp-modal .ap-empresa:empty { display: none; }
-
-.erp-modal .ap-col-pagos .cuota-picker-list {
-    flex: 1 1 auto;
-    min-height: 90px;
-    max-height: none;
+#modal-new-archivo .ap-nom-nota i {
+    width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 17px; margin-bottom: 4px;
 }
+#modal-new-archivo .ap-nom-nota p { margin: 0; font-size: 13px; font-weight: 600; color: var(--erp-text); }
+#modal-new-archivo .ap-nom-nota small { font-size: 12px; color: var(--erp-muted); }
 
-.erp-modal .ap-col-pagos .picker-total { flex-shrink: 0; }
+/* ---- Pie: paginador a la izquierda, botones juntos a la derecha ---- */
+#modal-new-archivo .modal-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+#modal-new-archivo .cxpn-emp-pag-slot { margin-right: auto; min-width: 0; }
+#modal-new-archivo .cxpn-emp-pag-slot:empty { display: none; }
+#modal-new-archivo .ap-footer-btns { display: flex; align-items: center; gap: 10px; flex-shrink: 0; margin-left: auto; }
+#modal-new-archivo .ap-footer-btns .btn { white-space: nowrap; }
 
-/* Formulario más compacto dentro de este modal */
-#modal-new-archivo .modal-body { padding: 20px 24px; }
-#modal-new-archivo .form-field { margin-bottom: 12px; }
-#modal-new-archivo .form-grid  { gap: 14px; margin-bottom: 0; }
-#modal-new-archivo .form-input { height: 40px; padding-top: 8px; padding-bottom: 8px; }
-#modal-new-archivo .detail-subheading { margin-bottom: 14px; }
-
-/* Nota de ayuda a la izquierda del pie del modal (no ocupa alto en el cuerpo) */
-.erp-modal .modal-footer .ap-nota {
-    display: flex; gap: 6px; align-items: center;
-    margin: 0 auto 0 0;
-    max-width: 60%;
-    font-size: 11px; line-height: 1.4;
+/* ---- Pantallas medianas: datos en dos columnas ---- */
+@media (max-width: 1100px) {
+    #modal-new-archivo .ap-datos-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
 }
-
-.erp-modal .modal-footer .ap-nota i { color: var(--erp-muted); flex-shrink: 0; }
-
-#modal-new-archivo .modal-footer { align-items: center; }
-
-/* Pantallas angostas: una columna y la lista con alto propio */
-@media (max-width: 900px) {
-    .ap-layout { grid-template-columns: 1fr; gap: 8px; }
-    .ap-col-pagos { height: auto; min-height: 0; padding-left: 0; border-left: none; }
-    .erp-modal .modal-footer .ap-nota { max-width: none; flex-basis: 100%; }
-    #modal-new-archivo .modal-footer { flex-wrap: wrap; }
-    .ap-col-pagos .cuota-picker-list { max-height: 260px; }
+/* ---- Tableta y celular: la ventana se desplaza; cada proveedor es una tarjeta ---- */
+@media (max-width: 860px) {
+    #modal-new-archivo .ap-nuevo-body { padding: 16px; }
+    #modal-new-archivo .ap-pagos-grid { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
+    #modal-new-archivo .ap-barra { height: auto; flex-wrap: wrap; }
+    #modal-new-archivo .ap-resumen, #modal-new-archivo .ap-avisos { flex-wrap: wrap; margin-left: 0; }
+    #modal-new-archivo .ap-area { height: auto; min-height: 200px; }
+    #modal-new-archivo .ap-pagos-msg:is(.vacio, .cargando, .error) { min-height: 200px; }
+    #modal-new-archivo .ap-prov-cab, #modal-new-archivo .ap-prov-vacia { display: none; }
+    #modal-new-archivo .ap-nom-resumen { height: auto; padding: 14px; }
+    #modal-new-archivo .ap-nom-nota { height: auto; }
+    #modal-new-archivo .ap-prov-fila {
+        height: auto; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; padding: 14px;
+    }
+    #modal-new-archivo .ap-prov-quien { grid-column: 1; grid-row: 1; }
+    #modal-new-archivo .ap-prov-valor { grid-column: 2; grid-row: 1; }
+    #modal-new-archivo :is(.ap-prov-cuotas, .ap-prov-cuenta) { grid-column: 1 / -1; padding-left: 46px; }
+    #modal-new-archivo .cxpn-emp-pag-slot { flex-basis: 100%; margin-right: 0; }
+}
+@media (max-width: 560px) {
+    #modal-new-archivo .ap-datos-grid { grid-template-columns: minmax(0, 1fr); }
+    #modal-new-archivo :is(.ap-prov-cuotas, .ap-prov-cuenta) { padding-left: 0; }
+    #modal-new-archivo .ap-resumen-total b { font-size: 16px; }
+}
+/* ---- Pantallas bajas (portátiles): menos aire para que la tabla muestre más filas ---- */
+@media (min-width: 861px) and (max-height: 780px) {
+    #modal-new-archivo .ap-nuevo-body { padding: 14px 24px 12px; }
+    #modal-new-archivo .ap-nuevo { gap: 14px; }
+    #modal-new-archivo .ap-bloque-titulo { margin-bottom: 10px; padding-bottom: 8px; }
+    #modal-new-archivo .ap-campo-crono { margin-bottom: 10px; }
+    #modal-new-archivo .form-input { height: 38px; }
+    #modal-new-archivo .ap-prov-fila { padding-top: 10px; padding-bottom: 10px; }
+    #modal-new-archivo .ap-prov-tabla { min-height: 150px; }
 }
 
 /* Nota debajo de una fila de campos (form-grid) */
 .erp-modal .form-hint-top { margin: -14px 0 8px; }
-
-/* ---- Pagos del detalle ---- */
-/* ---- CUOTAS (lista dentro del modal de detalle) ---- */
-.erp-modal .cuota-row {
-    display: grid;
-    grid-template-columns: 1fr auto auto;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 16px;
-    background: var(--erp-subtle);
-    border: 1px solid var(--erp-line);
-    border-radius: 16px;
-    margin-bottom: 10px;
-}
-
-.erp-modal .cuota-num {
-    font-size: 13px; font-weight: 700; color: var(--erp-text);
-    display: flex; flex-direction: column; gap: 2px; min-width: 0;
-}
-
-.erp-modal .cuota-num small { font-size: 11px; font-weight: 500; color: var(--erp-muted); }
-.erp-modal .cuota-num small.motivo-rechazo { color: var(--erp-danger-ink); font-weight: 600; }
-.erp-modal .cuota-valor {
-    font-size: 14px; font-weight: 800;
-    color: var(--erp-strong); white-space: nowrap;
-}
 
 /* ---- Nota / aviso (en la pantalla y en las ventanas) ---- */
 /* ---- NOTA DE PREVISUALIZACIÓN DE CUOTAS ---- */
@@ -145,102 +422,6 @@
 }
 
 :is(.tcx-pantalla, .erp-modal) .config-hint i { color: var(--erp-primary); font-size: 14px; margin-top: 1px; flex-shrink: 0; }
-
-/* ============================================
-   LISTA DE PROVEEDORES / CUENTAS (modal nuevo)
-   ============================================ */
-.erp-modal .cuota-picker-list {
-    max-height: 300px;
-    overflow-y: auto;
-    border: 1px solid var(--erp-line);
-    border-radius: 16px;
-    padding: 8px;
-    background: var(--erp-surface);
-}
-
-.erp-modal .cuota-picker-row {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    align-items: center;
-    gap: 12px;
-    padding: 12px;
-    border-radius: 12px;
-    transition: background 0.15s;
-}
-
-.erp-modal .cuota-picker-row:hover { background: var(--erp-subtle); }
-
-.erp-modal .cuota-picker-info {
-    display: flex; flex-direction: column; gap: 3px; min-width: 0;
-}
-
-.erp-modal .cuota-picker-prov {
-    font-size: 12.5px; font-weight: 700; color: var(--erp-text);
-    line-height: 1.35;
-}
-
-.erp-modal .cuota-picker-prov small { font-weight: 500; color: var(--erp-muted); margin-left: 4px; }
-
-.erp-modal .cuota-picker-fecha {
-    font-size: 10.5px; font-weight: 700;
-    text-transform: uppercase; letter-spacing: 0.4px;
-    color: var(--erp-muted); line-height: 1.4;
-}
-
-.erp-modal .cuota-picker-valor {
-    font-size: 13px; font-weight: 800;
-    color: var(--erp-strong); white-space: nowrap;
-}
-
-/* Tipo de documento + cuenta del proveedor, en una fila */
-.erp-modal .picker-controles {
-    display: flex; flex-wrap: wrap; align-items: center;
-    gap: 8px; margin-top: 6px;
-}
-
-.erp-modal .cuota-picker-row .picker-select {
-    height: 34px;
-    padding: 6px 32px 6px 14px;
-    font-size: 12px;
-    width: auto;
-    flex: 1 1 220px;
-    min-width: 0;
-    background-position: right 12px center;
-}
-
-.erp-modal .picker-cuenta-unica {
-    font-size: 12px; font-weight: 600; color: var(--erp-sub);
-}
-
-.erp-modal .picker-sin-cuenta {
-    font-size: 12px; font-weight: 700; color: var(--erp-danger-ink);
-}
-
-.erp-modal .cuota-picker-row.sin-cuenta { background: var(--erp-danger-bg); }
-
-/* Etiqueta en las cuotas que vuelven tras un rechazo del banco */
-.erp-modal .tag-reintento {
-    display: inline-block;
-    padding: 1px 8px; margin-left: 2px;
-    border-radius: 30px;
-    background: var(--erp-warning-bg); color: var(--erp-warning-ink);
-    font-size: 9.5px; font-weight: 800;
-    letter-spacing: 0.4px; vertical-align: 1px;
-}
-
-/* Total de lo que se va a incluir en el archivo */
-.erp-modal .picker-total {
-    display: flex; justify-content: space-between; align-items: center;
-    margin-top: 10px; padding: 12px 16px;
-    border-radius: 12px;
-    background: var(--erp-subtle); border: 1px solid var(--erp-line);
-    font-size: 12px; color: var(--erp-sub);
-}
-
-.erp-modal .picker-total strong { font-size: 15px; font-weight: 800; color: var(--erp-strong); }
-
-/* El aviso también se usa para advertencias: sin icono, texto normal */
-.erp-modal #prov-cuentas-hint { margin-bottom: 10px; }
 
 /* ---- Calendario flotante: días de pago y festivos (la base está en tcx_modales.css) ---- */
 /* Festivo: se resalta en rosa y está bloqueado */
@@ -286,55 +467,505 @@
 .dp-leyenda .l-pago    { background: var(--erp-success-bg); border: 1px solid color-mix(in srgb, var(--erp-success-strong) 30%, var(--erp-surface)); }
 .dp-leyenda .l-festivo { background: var(--erp-danger-bg); border: 1px solid color-mix(in srgb, var(--erp-danger) 30%, var(--erp-surface)); }
 
-/* Filas de proveedores más compactas dentro del modal de nuevo archivo */
-#modal-new-archivo .cuota-picker-list { padding: 6px; }
-#modal-new-archivo .cuota-picker-row  { padding: 8px 12px; gap: 10px; }
-#modal-new-archivo .picker-controles  { margin-top: 4px; }
-#modal-new-archivo .cuota-picker-row + .cuota-picker-row { border-top: 1px solid var(--erp-subtle-2); border-radius: 0; }
-#modal-new-archivo #prov-cuentas-hint { margin: 0 0 10px; padding: 10px 12px; }
+/* ============================================================
+   SEGURIDAD DE PAGOS
+   Foto de la descarga, bitácora de descargas e inconsistencias
+   ============================================================ */
 
-/* Con el modal ancho, cada proveedor ocupa una sola línea:
-   nombre y cuotas a la izquierda, cuenta en el medio, valor a la derecha */
-#modal-new-archivo .cuota-picker-info {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-    column-gap: 12px;
-    align-items: center;
+/* Lista: archivo descargado más de una vez */
+#mod-archivo-plano .ap-descargas-multi { color: var(--erp-warning-ink); font-weight: 600; }
+#mod-archivo-plano .ap-descargas-multi i { margin-right: 4px; }
+
+/* ---- Modal "Antes de aprobar en el banco" (#modal-foto) ----
+   Mismo lenguaje que las fichas (tcx_modales.css), pero todo sobre blanco:
+   bloques con borde suave, íconos en cuadro suave y etiquetas en mayúscula.
+   data-estado en .ap-foto-box (ok | warn | bad) lo pone archivo_plano.js. */
+#modal-foto .modal-box.ap-foto-box { width: 100%; max-width: 520px; overflow: hidden; }
+#modal-foto .ap-foto-body {
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 18px 20px 20px; background: var(--erp-surface);
 }
 
-#modal-new-archivo .picker-controles {
-    grid-column: 2;
-    grid-row: 1 / span 2;
-    margin-top: 0;
+/* Archivo descargado */
+#modal-foto .ap-foto-archivo {
+    display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+    background: var(--erp-surface); border: 1px solid var(--erp-line); border-radius: 14px;
+}
+#modal-foto .ap-foto-archivo-ico {
+    width: 38px; height: 38px; flex-shrink: 0; display: grid; place-items: center; border-radius: 11px;
+    background: var(--erp-success-bg); color: var(--erp-success-strong); font-size: 17px;
+}
+#modal-foto .ap-foto-archivo-info { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-foto .ap-foto-archivo-info small {
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+#modal-foto .ap-foto-archivo-info b {
+    font-size: 13.5px; font-weight: 700; color: var(--erp-strong);
+    font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-#modal-new-archivo .cuota-picker-row .picker-select { flex: 1 1 auto; height: 32px; }
-
-/* Cuenta única o "sin cuenta": cede espacio al botón "+ Cuenta" */
-#modal-new-archivo .picker-controles .picker-cuenta-unica,
-#modal-new-archivo .picker-controles .picker-sin-cuenta {
-    flex: 1 1 auto; min-width: 0;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+/* Tarjeta de comparación: instrucción + las dos cifras */
+#modal-foto .ap-foto-comparar { padding: 2px 0 0; }
+#modal-foto .ap-foto-instruccion {
+    display: flex; align-items: flex-start; gap: 9px; margin: 0 0 12px;
+    font-size: 13px; line-height: 1.5; color: var(--erp-sub);
+}
+#modal-foto .ap-foto-instruccion > i { margin-top: 3px; font-size: 13px; color: var(--erp-primary); }
+#modal-foto .ap-foto-instruccion strong { color: var(--erp-strong); }
+#modal-foto .ap-foto-kpis { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 10px; }
+#modal-foto .ap-foto-kpi {
+    position: relative; display: flex; flex-direction: column; gap: 4px; min-width: 0;
+    padding: 12px 14px 14px; border-radius: 13px;
+    background: var(--erp-surface); border: 1.5px solid var(--erp-line);
+}
+#modal-foto .ap-foto-kpi-ico {
+    width: 28px; height: 28px; margin-bottom: 4px; display: grid; place-items: center; border-radius: 8px;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 12px;
+}
+#modal-foto .ap-foto-kpi small {
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+#modal-foto .ap-foto-kpi strong {
+    font-size: clamp(22px, 5vw, 28px); font-weight: 800; line-height: 1.1; letter-spacing: -.02em;
+    color: var(--erp-strong); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
 
-@media (max-width: 900px) {
-    #modal-new-archivo .cuota-picker-info { grid-template-columns: 1fr; }
-    #modal-new-archivo .picker-controles { grid-column: 1; grid-row: auto; margin-top: 4px; }
+/* Regla de seguridad */
+#modal-foto .ap-foto-regla {
+    display: flex; align-items: center; gap: 12px; padding: 11px 14px;
+    background: var(--erp-surface); border: 1px solid color-mix(in srgb, var(--erp-danger) 28%, var(--erp-surface));
+    border-radius: 14px;
+}
+#modal-foto .ap-foto-regla-ico {
+    width: 32px; height: 32px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-danger-bg); color: var(--erp-danger-strong); font-size: 14px;
+}
+#modal-foto .ap-foto-regla p { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--erp-danger-ink); }
+#modal-foto .ap-foto-regla strong { font-weight: 800; }
+
+/* Estado de la descarga (primera, repetida o no coincide) */
+#modal-foto .ap-foto-estado {
+    --tono-bg: var(--erp-success-bg); --tono-ink: var(--erp-success-ink); --tono: var(--erp-success-strong);
+    display: flex; align-items: flex-start; gap: 11px; padding: 11px 14px;
+    background: var(--erp-surface); border: 1px solid var(--erp-line); border-left: 4px solid var(--tono);
+    border-radius: 12px;
+}
+#modal-foto .ap-foto-estado:empty { display: none; }
+#modal-foto .ap-foto-estado.warn { --tono-bg: var(--erp-warning-bg); --tono-ink: var(--erp-warning-ink); --tono: var(--erp-warning-strong); }
+#modal-foto .ap-foto-estado.bad  { --tono-bg: var(--erp-danger-bg);  --tono-ink: var(--erp-danger-ink);  --tono: var(--erp-danger-strong); }
+#modal-foto .ap-foto-estado-ico {
+    width: 28px; height: 28px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%;
+    background: var(--tono-bg); color: var(--tono); font-size: 13px;
+}
+#modal-foto .ap-foto-estado > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#modal-foto .ap-foto-estado b { font-size: 13px; font-weight: 700; color: var(--tono-ink); }
+#modal-foto .ap-foto-estado > div > span { font-size: 12px; line-height: 1.45; color: var(--erp-sub); }
+
+/* No coincide: el aviso sube arriba y las cifras se marcan en rojo */
+#modal-foto .ap-foto-box[data-estado="bad"] .ap-foto-estado {
+    order: -1; border-color: color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface));
+    border-left-color: var(--erp-danger-strong);
+}
+#modal-foto .ap-foto-box[data-estado="bad"] .ap-foto-estado-ico { background: var(--erp-danger-strong); color: var(--erp-surface); }
+#modal-foto .ap-foto-box[data-estado="bad"] .ap-foto-estado > div > span { color: var(--erp-danger-ink); }
+#modal-foto .ap-foto-box[data-estado="bad"] .ap-foto-kpi { border-color: color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface)); }
+#modal-foto .ap-foto-box[data-estado="bad"] .ap-foto-kpi-ico { background: var(--erp-danger-bg); }
+#modal-foto .ap-foto-box[data-estado="bad"] :is(.ap-foto-kpi-ico, .ap-foto-instruccion > i) { color: var(--erp-danger-strong); }
+
+@media (max-width: 420px) {
+    #modal-foto .ap-foto-body { padding: 14px; }
+    #modal-foto .ap-foto-kpis { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    /* Cada cifra en una fila: ícono a la izquierda, etiqueta y número a la derecha */
+    #modal-foto .ap-foto-kpi {
+        display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; row-gap: 2px;
+        align-items: center; padding: 10px 12px;
+    }
+    #modal-foto .ap-foto-kpi-ico { grid-row: 1 / span 2; width: 34px; height: 34px; margin: 0; font-size: 14px; }
+    #modal-foto .ap-foto-kpi strong { font-size: 22px; }
 }
 
-/* Nombre y documento del proveedor en una sola línea (con "…" si no cabe) */
-#modal-new-archivo .cuota-picker-prov {
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+/* ============================================================
+   MODAL DETALLE DE ARCHIVO PLANO (#modal-detail)
+   Ficha del archivo (estado, tipo, total, empresa, cuenta y fechas),
+   inconsistencias del banco agrupadas, pagos en tabla y seguridad
+   (foto de la primera descarga y bitácora de descargas). Todo en blanco.
+   Cabecera y pie fijos: solo el cuerpo hace scroll.
+   ============================================================ */
+#modal-detail .modal-box.det-box {
+    width: 100%; max-width: 940px; max-height: 100%;
+    display: flex; flex-direction: column; overflow: hidden;
+}
+#modal-detail .det-box > :is(.modal-header, .modal-footer) { flex-shrink: 0; }
+#modal-detail .det-body {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    display: flex; flex-direction: column; gap: 20px;
+    padding: 20px 22px 22px; background: var(--erp-surface);
+    scrollbar-width: thin; scrollbar-color: var(--erp-line-strong) transparent;
+}
+#modal-detail .det-body > :empty { display: none; }
+
+/* Etiquetas comunes */
+#modal-detail .det-estado {
+    --tono: var(--erp-sub); --tono-bg: var(--erp-subtle-2);
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    background: var(--tono-bg); color: var(--tono); font-size: 11.5px; font-weight: 700; white-space: nowrap;
+}
+#modal-detail .det-estado i { font-size: 10px; }
+#modal-detail .det-estado.ok   { --tono: var(--erp-success-ink); --tono-bg: var(--erp-success-bg); }
+#modal-detail .det-estado.bad  { --tono: var(--erp-danger-ink);  --tono-bg: var(--erp-danger-bg); }
+#modal-detail .det-estado.warn { --tono: var(--erp-warning-ink); --tono-bg: var(--erp-warning-bg); }
+#modal-detail .det-estado.info { --tono: var(--erp-info-ink);    --tono-bg: var(--erp-info-bg); }
+#modal-detail .det-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    border: 1px solid var(--erp-line); color: var(--erp-sub); font-size: 11.5px; font-weight: 600; white-space: nowrap;
+}
+#modal-detail .det-chip i { font-size: 10.5px; color: var(--erp-primary); }
+
+/* ---- Ficha del archivo ---- */
+#modal-detail .det-ficha { display: flex; align-items: center; gap: 16px; }
+#modal-detail .det-ficha-ico {
+    width: 52px; height: 52px; flex-shrink: 0; display: grid; place-items: center; border-radius: 15px;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 22px;
+}
+#modal-detail .det-ficha-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+#modal-detail .det-ficha-info > b { font-size: 19px; font-weight: 800; line-height: 1.2; color: var(--erp-strong); overflow-wrap: anywhere; }
+#modal-detail .det-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#modal-detail .det-ficha-total { flex-shrink: 0; padding-left: 18px; border-left: 1px solid var(--erp-line); text-align: right; }
+#modal-detail .det-ficha-total small { display: block; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted); }
+#modal-detail .det-ficha-total b { display: block; font-size: 24px; font-weight: 800; line-height: 1.15; color: var(--erp-strong); font-variant-numeric: tabular-nums; }
+#modal-detail .det-ficha-total em { font-style: normal; font-size: 12px; color: var(--erp-muted); }
+
+#modal-detail .det-datos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+#modal-detail .det-dato {
+    display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 11px 12px;
+    border: 1px solid var(--erp-line); border-radius: 13px;
+}
+#modal-detail .det-dato-ico {
+    width: 30px; height: 30px; flex-shrink: 0; display: grid; place-items: center; border-radius: 9px;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 12.5px;
+}
+#modal-detail .det-dato > div { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-detail .det-dato small { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted); }
+#modal-detail .det-dato b { font-size: 13px; font-weight: 700; line-height: 1.35; color: var(--erp-strong); overflow-wrap: anywhere; }
+#modal-detail .det-dato span { font-size: 11.5px; color: var(--erp-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* ---- Pestañas (mismo estilo que las de la pantalla, .ap-tab) ---- */
+#modal-detail .det-tabs { display: flex; gap: 4px; margin-bottom: -6px; border-bottom: 1px solid var(--erp-line); }
+#modal-detail .det-tab {
+    display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; margin-bottom: -1px; cursor: pointer;
+    background: none; border: 0; border-bottom: 3px solid transparent;
+    font: 600 14px var(--erp-font); color: var(--erp-sub); transition: color .2s, border-color .2s;
+}
+#modal-detail .det-tab > i { font-size: 12.5px; }
+#modal-detail .det-tab:hover { color: var(--erp-primary); }
+#modal-detail .det-tab.active { color: var(--erp-primary); border-bottom-color: var(--erp-primary); }
+#modal-detail .det-tab:focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 2px; border-radius: 8px 8px 0 0; }
+#modal-detail .det-tab-count {
+    min-width: 22px; padding: 1px 8px; border-radius: 20px; text-align: center;
+    background: var(--erp-subtle-2); color: var(--erp-sub); font-size: 11px; font-weight: 700;
+}
+#modal-detail .det-tab-count:empty { display: none; }
+#modal-detail .det-tab.active .det-tab-count { background: var(--erp-soft); color: var(--erp-primary); }
+#modal-detail .det-tab-alerta {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 20px;
+    background: var(--erp-danger-bg); color: var(--erp-danger-ink); font-size: 11px; font-weight: 700;
+}
+#modal-detail .det-tab-alerta[hidden] { display: none; }
+#modal-detail .det-tab-alerta i { font-size: 9.5px; }
+
+/* Contenido de cada pestaña (alto mínimo: el modal no salta al cambiar) */
+#modal-detail .det-panel { display: flex; flex-direction: column; gap: 16px; min-height: 220px; }
+#modal-detail .det-panel[hidden] { display: none; }
+#modal-detail .det-panel > :empty { display: none; }
+#modal-detail .det-panel-cab { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: -6px; }
+#modal-detail .det-panel-cab-txt { margin-right: auto; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted); }
+
+/* Aviso en "Pagos" cuando otra pestaña tiene alertas. Doble clase para ganarle
+   a .det-aviso (que alinea arriba): ícono, texto y botones centrados en la fila */
+#modal-detail .det-aviso.det-aviso-ir { align-items: center; padding-top: 9px; padding-bottom: 9px; }
+#modal-detail .det-aviso.det-aviso-ir > i { margin-top: 0; }
+#modal-detail .det-aviso-ir p { flex: 1 1 auto; }
+#modal-detail .det-ir-grupo { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+#modal-detail .det-ir {
+    flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface)); background: var(--erp-surface);
+    font: 700 12px var(--erp-font); color: var(--erp-danger-ink); transition: background .18s;
+}
+#modal-detail .det-ir:hover { background: var(--erp-danger-bg); }
+#modal-detail .det-ir:focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 2px; }
+#modal-detail .det-ir i { font-size: 10.5px; }
+
+/* Pestaña sin nada que mostrar (p. ej. sin inconsistencias) */
+#modal-detail .det-vacio {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    min-height: 200px; padding: 24px; text-align: center; border: 1.5px dashed var(--erp-line); border-radius: 14px;
+}
+#modal-detail .det-vacio i {
+    width: 46px; height: 46px; margin-bottom: 4px; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-subtle-2); color: var(--erp-sub); font-size: 18px;
+}
+#modal-detail .det-vacio.ok i { background: var(--erp-success-bg); color: var(--erp-success-strong); }
+#modal-detail .det-vacio b { font-size: 14px; font-weight: 700; color: var(--erp-strong); }
+#modal-detail .det-vacio span { max-width: 420px; font-size: 12.5px; line-height: 1.5; color: var(--erp-muted); }
+
+/* ---- Secciones ---- */
+#modal-detail .det-seccion { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+#modal-detail .det-titulo {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--erp-line);
+    font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--erp-strong);
+}
+#modal-detail .det-titulo > i { color: var(--erp-primary); }
+#modal-detail .det-titulo.alerta, #modal-detail .det-titulo.alerta > i { color: var(--erp-danger-strong); }
+#modal-detail .det-titulo-extra { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: auto; letter-spacing: 0; text-transform: none; }
+#modal-detail .det-titulo-extra:empty { display: none; }
+#modal-detail .det-conteo {
+    display: inline-flex; align-items: baseline; gap: 4px; padding: 2px 9px; border-radius: 999px;
+    border: 1px solid var(--erp-line); font-size: 11.5px; font-weight: 500; color: var(--erp-sub);
+}
+#modal-detail .det-conteo b { font-weight: 800; color: var(--erp-strong); }
+#modal-detail .det-conteo.ok b   { color: var(--erp-success-strong); }
+#modal-detail .det-conteo.bad b  { color: var(--erp-danger-strong); }
+#modal-detail .det-conteo.warn b { color: var(--erp-warning-strong); }
+
+/* ---- Inconsistencias ---- */
+#modal-detail .det-aviso {
+    display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px; border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--erp-danger) 30%, var(--erp-surface)); border-left: 4px solid var(--erp-danger-strong);
+    color: var(--erp-danger-ink);
+}
+#modal-detail .det-aviso i { margin-top: 2px; color: var(--erp-danger-strong); }
+#modal-detail .det-aviso p { margin: 0; font-size: 12.5px; line-height: 1.5; }
+#modal-detail .det-inc-lista { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 10px; }
+#modal-detail .det-inc { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--erp-line); border-radius: 14px; }
+#modal-detail .det-inc-cab { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+#modal-detail .det-inc-quien { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#modal-detail .det-inc-quien b { font-size: 13px; font-weight: 700; line-height: 1.35; color: var(--erp-strong); overflow-wrap: anywhere; }
+#modal-detail .det-inc-quien small { font-size: 11.5px; color: var(--erp-muted); }
+#modal-detail .det-inc-comparar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; }
+#modal-detail .det-inc-valor { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 8px 12px; border: 1px solid var(--erp-line); border-radius: 10px; }
+#modal-detail .det-inc-valor small { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted); }
+#modal-detail .det-inc-valor b {
+    font-size: 14.5px; font-weight: 800; color: var(--erp-strong); overflow-wrap: anywhere;
+    font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; font-variant-numeric: tabular-nums;
+}
+#modal-detail .det-inc-valor b.vacio { font-family: var(--erp-font); font-weight: 600; font-style: italic; color: var(--erp-muted); }
+#modal-detail .det-inc-valor.banco { border-color: color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface)); }
+#modal-detail .det-inc-valor.banco small,
+#modal-detail .det-inc-valor.banco b:not(.vacio) { color: var(--erp-danger-ink); }
+#modal-detail .det-inc-distinto {
+    align-self: center; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-danger-bg); color: var(--erp-danger-strong); font-size: 14px; font-weight: 800;
+}
+#modal-detail .det-inc-pie { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 0; font-size: 11.5px; color: var(--erp-muted); }
+#modal-detail .det-inc-pie i { margin-right: 3px; }
+#modal-detail .det-inc-pie b { font-weight: 700; color: var(--erp-sub); }
+
+/* ---- Pagos incluidos ---- */
+#modal-detail .det-tabla {
+    --det-cols: minmax(0, 1.45fr) minmax(0, .95fr) minmax(0, 1.05fr) minmax(0, 1fr) minmax(120px, auto);
+    border: 1px solid var(--erp-line); border-radius: 14px; overflow: hidden;
+}
+#modal-detail .det-cab,
+#modal-detail .det-fila { display: grid; grid-template-columns: var(--det-cols); align-items: center; gap: 14px; padding: 0 16px; }
+#modal-detail .det-cab {
+    padding-top: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--erp-line);
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+#modal-detail .det-cab .der { text-align: right; }
+#modal-detail .det-fila { padding-top: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--erp-line); }
+#modal-detail .det-fila:last-child { border-bottom: 0; }
+#modal-detail .det-fila:hover { background: color-mix(in srgb, var(--erp-primary) 3%, var(--erp-surface)); }
+#modal-detail .det-fila.rechazada { box-shadow: inset 4px 0 0 var(--erp-danger-strong); }
+#modal-detail .det-celda { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+#modal-detail .det-celda b { font-size: 12.5px; font-weight: 700; line-height: 1.35; color: var(--erp-text); overflow-wrap: anywhere; }
+#modal-detail .det-quien b { font-size: 13px; color: var(--erp-strong); }
+#modal-detail .det-celda small { font-size: 11.5px; line-height: 1.4; color: var(--erp-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#modal-detail .det-resp small { color: var(--erp-danger-ink); }
+#modal-detail .det-valor { align-items: flex-end; font-size: 14px; font-weight: 800; color: var(--erp-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ---- Seguridad: foto y descargas ---- */
+#modal-detail .det-foto {
+    display: flex; align-items: center; gap: 12px; padding: 11px 14px;
+    border: 1px solid var(--erp-line); border-radius: 13px;
+}
+#modal-detail .det-foto.bad { border-color: color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface)); }
+#modal-detail .det-foto-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-detail .det-foto-info small { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted); }
+#modal-detail .det-foto-info b { font-size: 15px; font-weight: 800; color: var(--erp-strong); font-variant-numeric: tabular-nums; }
+#modal-detail .det-foto-info > span { font-size: 12.5px; line-height: 1.45; color: var(--erp-sub); }
+#modal-detail .det-descargas { margin: 0; padding: 0; list-style: none; border: 1px solid var(--erp-line); border-radius: 13px; }
+#modal-detail .det-descargas li { display: flex; align-items: center; gap: 12px; padding: 9px 14px; }
+#modal-detail .det-descargas li + li { border-top: 1px solid var(--erp-line); }
+#modal-detail .det-descargas li.bad { box-shadow: inset 4px 0 0 var(--erp-danger-strong); }
+#modal-detail .det-desc-num {
+    width: 26px; height: 26px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-subtle-2); color: var(--erp-sub); font-size: 11.5px; font-weight: 800;
+}
+#modal-detail .det-desc-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-detail .det-desc-info b { font-size: 13px; font-weight: 700; color: var(--erp-strong); }
+#modal-detail .det-desc-info small { font-size: 11.5px; color: var(--erp-muted); font-variant-numeric: tabular-nums; }
+
+#modal-detail .tcx-lista-msg { border: 1.5px dashed var(--erp-line); border-radius: 13px; }
+
+/* ---- Pantallas medianas y celular ---- */
+@media (max-width: 860px) {
+    #modal-detail .det-datos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #modal-detail .det-cab { display: none; }
+    #modal-detail .det-fila { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding: 12px 14px; }
+    #modal-detail .det-quien { grid-column: 1; grid-row: 1; }
+    #modal-detail .det-valor { grid-column: 2; grid-row: 1; }
+    #modal-detail :is(.det-ref, .det-cuenta) { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
+    #modal-detail .det-resp { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+    #modal-detail .det-inc-lista { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+    #modal-detail .det-body { padding: 16px; }
+    #modal-detail .det-tabs { overflow-x: auto; scrollbar-width: none; }
+    #modal-detail .det-tabs::-webkit-scrollbar { display: none; }
+    #modal-detail .det-tab { flex-shrink: 0; padding: 10px 12px; font-size: 13.5px; }
+    #modal-detail .det-aviso.det-aviso-ir { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; row-gap: 8px; }
+    #modal-detail .det-aviso.det-aviso-ir > i { margin-top: 2px; }
+    #modal-detail .det-aviso-ir .det-ir-grupo { grid-column: 2; }
+    #modal-detail .det-panel { min-height: 0; }
+    #modal-detail .det-ficha { flex-wrap: wrap; }
+    #modal-detail .det-ficha-total { width: 100%; padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--erp-line); text-align: left; }
+    /* Datos en dos columnas, sin ícono, para que las pestañas queden a la vista */
+    #modal-detail .det-datos { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+    #modal-detail .det-dato { padding: 9px 10px; }
+    #modal-detail .det-dato-ico { display: none; }
+    #modal-detail .det-dato b { font-size: 12.5px; }
+    #modal-detail .det-ficha-ico { width: 44px; height: 44px; font-size: 19px; }
+    #modal-detail .det-ficha-total { padding-top: 8px; }
+    #modal-detail .det-ficha-total b { font-size: 21px; }
+    #modal-detail .det-inc-comparar { grid-template-columns: minmax(0, 1fr); }
+    #modal-detail .det-inc-distinto { display: none; }
+    #modal-detail .det-foto { flex-wrap: wrap; }
+    #modal-detail .det-descargas li { flex-wrap: wrap; }
 }
 
-/* Alto del modal de nuevo archivo: el cuerpo tiene un alto mínimo para que
-   la lista de proveedores muestre más filas (sigue sin scroll en el modal) */
-#modal-new-archivo .ap-layout { min-height: 340px; }
-#modal-new-archivo .form-field { margin-bottom: 18px; }
-@media (max-width: 900px) {
-    #modal-new-archivo .ap-layout { min-height: 0; }
+
+/* ============================================================
+   (01-dic) DETALLE DE ARCHIVO PLANO: TAMAÑO FIJO Y PAGINACIÓN
+   La ventana mide siempre lo mismo (960px de ancho; el mismo alto en las
+   tres pestañas, haya 1 o 200 pagos). Cada pestaña se pagina de a 4
+   (pagos, inconsistencias 2 × 2, descargas) con el paginador del pie.
+   Los textos largos se cortan con «…» y se leen completos al pasar el mouse.
+   ============================================================ */
+#modal-detail .modal-box.det-box {
+    width: min(960px, calc(100vw - 32px)); max-width: min(960px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px);
+}
+#modal-detail .modal-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+#modal-detail .cxpn-emp-pag-slot { margin-right: auto; min-width: 0; }
+#modal-detail .cxpn-emp-pag-slot:empty { display: none; }
+#modal-detail .det-footer-btns { display: flex; align-items: center; gap: 10px; flex-shrink: 0; margin-left: auto; }
+#modal-detail .det-footer-btns .btn { white-space: nowrap; }
+
+/* Barra de "Pagos": respuesta del banco (izquierda) y botones de alerta (derecha) */
+#modal-detail .det-barra { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#modal-detail .det-barra .det-panel-cab { flex: 1 1 auto; min-width: 0; margin: 0; justify-content: flex-start; flex-wrap: nowrap; overflow: hidden; }
+#modal-detail .det-barra .det-panel-cab-txt { margin-right: 4px; }
+#modal-detail #detail-aviso-seguridad { flex-shrink: 0; }
+#modal-detail .det-barra .det-ir-grupo { flex-wrap: nowrap; }
+#modal-detail .det-ir i:first-child { font-size: 10.5px; }
+/* Aviso de una línea (inconsistencias) */
+#modal-detail .det-aviso.det-aviso-linea { align-items: center; padding-top: 8px; padding-bottom: 8px; }
+#modal-detail .det-aviso.det-aviso-linea > i { margin-top: 0; }
+#modal-detail .det-aviso-linea p { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#modal-detail .det-desc-vacia { visibility: hidden; }
+
+@media (min-width: 861px) {
+    #modal-detail .det-body { overflow-y: auto; gap: 14px; padding: 16px 22px 14px; }   /* scroll: solo respaldo en pantallas muy bajas */
+    #modal-detail .det-ficha-ico { width: 46px; height: 46px; font-size: 20px; border-radius: 13px; }
+    #modal-detail .det-ficha-info > b { font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+    #modal-detail .det-chips { flex-wrap: nowrap; overflow: hidden; }
+    #modal-detail .det-ficha-total b { font-size: 22px; }
+    #modal-detail .det-datos { margin-top: 12px; }
+    #modal-detail .det-dato { box-sizing: border-box; height: 58px; padding: 9px 12px; align-items: center; }
+    #modal-detail .det-dato :is(b, span) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+    #modal-detail .det-tab { padding: 9px 16px; font-size: 13.5px; }
+
+    /* Cada pestaña mide lo mismo */
+    #modal-detail .det-panel { box-sizing: border-box; height: 292px; min-height: 0; gap: 8px; }
+
+    /* Pagos: barra 30px + tabla (encabezado + 4 filas de 55px) */
+    #modal-detail .det-barra { height: 30px; flex-shrink: 0; }
+    #modal-detail .det-area { height: 254px; }
+    #modal-detail .det-area > :is(.empty-state, .tcx-lista-msg) {
+        box-sizing: border-box; height: 100%; margin: 0;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center;
+    }
+    #modal-detail .det-tabla { box-sizing: border-box; height: 100%; }
+    #modal-detail .det-cab { box-sizing: border-box; height: 30px; padding-top: 0; padding-bottom: 0; }
+    #modal-detail .det-fila { box-sizing: border-box; height: 55px; padding-top: 0; padding-bottom: 0; }
+    #modal-detail .det-fila-vacia:hover { background: none; }
+    #modal-detail .det-celda { gap: 2px; }
+    #modal-detail .det-celda :is(b, small) { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+
+    /* Seguridad: vacío a todo el alto; con inconsistencias, aviso de una línea + 2 × 2 tarjetas */
+    #modal-detail #detail-alertas { height: 100%; }
+    #modal-detail #detail-alertas > .det-vacio { box-sizing: border-box; height: 100%; min-height: 0; }
+    #modal-detail #detail-alertas .det-seccion { height: 100%; gap: 8px; }
+    #modal-detail .det-inc-lista { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 117px; gap: 8px; }
+    #modal-detail .det-inc { box-sizing: border-box; height: 117px; padding: 9px 12px; gap: 6px; }
+    #modal-detail .det-inc-cab { align-items: center; }
+    #modal-detail .det-inc-quien { flex-direction: row; align-items: baseline; gap: 8px; }
+    #modal-detail .det-inc-quien b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+    #modal-detail .det-inc-quien small { flex-shrink: 0; }
+    #modal-detail .det-inc-valor { padding: 5px 10px; gap: 1px; }
+    #modal-detail .det-inc-valor b { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+    #modal-detail .det-inc-pie { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+
+    /* Foto y descargas: la foto arriba y 4 descargas de 46px */
+    #modal-detail #detail-seguridad .det-seccion { gap: 8px; }
+    #modal-detail .det-foto { box-sizing: border-box; height: 56px; padding-top: 0; padding-bottom: 0; }
+    #modal-detail .det-foto-info > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #modal-detail .det-descargas li { box-sizing: border-box; height: 46px; padding-top: 0; padding-bottom: 0; }
+}
+@media (max-width: 860px) {
+    #modal-detail .det-barra { flex-wrap: wrap; }
+    #modal-detail .det-barra .det-panel-cab { flex-wrap: wrap; }
+    #modal-detail .det-fila-vacia, #modal-detail .det-desc-vacia { display: none; }
+    #modal-detail .cxpn-emp-pag-slot { flex-basis: 100%; margin-right: 0; }
 }
 
-@media (max-width: 768px) {
-    .erp-modal .cuota-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px; }
+/* ============================================================
+   (cxp-nomina 30-nov) NUEVO ARCHIVO PLANO DE NÓMINA
+   Si el cronograma tiene nóminas, se elige qué se paga en el archivo:
+   las cuotas de proveedores o una de las nóminas (un archivo, un tipo).
+   ============================================================ */
+#modal-new-archivo .ap-origen { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px; }
+#modal-new-archivo .ap-origen-titulo {
+    font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-sub);
 }
+#modal-new-archivo .ap-origen-opc {
+    display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 12px;
+    padding: 10px 14px; border-radius: 12px; cursor: pointer;
+    border: 1px solid var(--erp-line); background: var(--erp-surface); transition: border-color .15s, background .15s;
+}
+#modal-new-archivo .ap-origen-opc:hover { border-color: var(--erp-line-strong); }
+#modal-new-archivo .ap-origen-opc:has(input:checked) {
+    border-color: var(--erp-primary); background: color-mix(in srgb, var(--erp-primary) 5%, var(--erp-surface));
+}
+#modal-new-archivo .ap-origen-opc input { accent-color: var(--erp-primary); margin: 0; }
+#modal-new-archivo .ap-origen-ico {
+    width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 13px;
+}
+#modal-new-archivo .ap-origen-txt { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-new-archivo .ap-origen-txt b { font-size: 13px; font-weight: 700; color: var(--erp-strong); overflow-wrap: anywhere; }
+#modal-new-archivo .ap-origen-txt small { font-size: 11.5px; color: var(--erp-muted); }
+#modal-new-archivo .ap-origen-total { font-size: 14px; font-weight: 800; color: var(--erp-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Resumen de la nómina elegida (en el lugar de la tabla de proveedores) */
+#modal-new-archivo .ap-nom-resumen {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 16px 18px;
+}
+#modal-new-archivo .ap-nom-resumen .ap-prov-ini { font-size: 14px; }
+
+@media (max-width: 560px) {
+    #modal-new-archivo .ap-origen-opc { grid-template-columns: auto minmax(0, 1fr) auto; }
+    #modal-new-archivo .ap-origen-ico { display: none; }
+}
+#modal-new-archivo .ap-prov-tabla:has(.ap-nom-resumen) { flex: none; min-height: 0; }

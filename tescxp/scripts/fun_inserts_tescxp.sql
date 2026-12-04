@@ -28,6 +28,9 @@ BEGIN
                                 'fun_tipo_archivo_plano',
                                 'fun_proxima_fecha_pago',
                                 'fun_enviar_nomina_tesoreria',
+                                'fun_estado_cxp_nomina',
+                                'fun_insert_det_cronopagos_nomina',
+                                'fun_crear_archivo_nomina',
                                 'fun_aplicar_respuesta_nomina',
                                 'fun_insert_pagos_nomina',
                                 'fun_enviar_inversiones_tesoreria',
@@ -136,6 +139,12 @@ DECLARE wid_festivo tab_festivos.id_festivo%TYPE;
 
 BEGIN
 
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wnom_festivo IS NOT NULL AND wnom_festivo <> '' AND wnom_festivo !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El nombre del festivo solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
+
 -- VALIDAR QUE LA FECHA NO SEA NULA
     IF wfecha IS NULL THEN
         RAISE EXCEPTION 'La fecha del festivo no puede ser nula.';
@@ -188,6 +197,12 @@ $BODY$
 DECLARE wid_caja_menor tab_enc_caja_menor.id_caja_menor%TYPE;
 
 BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wnom_caja_menor IS NOT NULL AND wnom_caja_menor <> '' AND wnom_caja_menor !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El nombre de la caja solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
 
 -- VALIDAR QUE EL NOMBRE DE LA CAJA MENOR NO SEA NULO
     IF wnom_caja_menor IS NULL THEN
@@ -253,6 +268,12 @@ DECLARE
     wid_movimiento    tab_det_caja_menor.id_movimiento%TYPE;
 
 BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wconcepto IS NOT NULL AND wconcepto <> '' AND wconcepto !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 \n\r.,;:¿?¡!()"''%/-]+$' THEN
+        RAISE EXCEPTION 'El concepto solo admite letras, números, espacios y los signos . , ; : ¿ ? ¡ ! ( ) - " '' %% /';
+    END IF;
 
 -- VALIDAR QUE EL ID DE LA CAJA MENOR NO SEA NULO
     IF wid_caja_menor IS NULL THEN
@@ -340,6 +361,12 @@ CREATE OR REPLACE FUNCTION fun_insert_ctas_empresa (wid_empresa         tab_ctas
 $BODY$
 BEGIN
 
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wcta_empresa IS NOT NULL AND wcta_empresa <> '' AND wcta_empresa !~ '^[0-9]+$' THEN
+        RAISE EXCEPTION 'El número de cuenta solo admite números';
+    END IF;
+
 -- VALIDAR QUE EL ID DE LA EMPRESA NO SEA NULO
     IF wid_empresa IS NULL THEN
         RAISE EXCEPTION 'El ID de la empresa no puede ser nulo.';
@@ -413,6 +440,12 @@ CREATE OR REPLACE FUNCTION fun_insert_bancoxprov (wid_proveedor       tab_bancox
 $BODY$
 BEGIN
 
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wcta_proveedor IS NOT NULL AND wcta_proveedor <> '' AND wcta_proveedor !~ '^[0-9]+$' THEN
+        RAISE EXCEPTION 'El número de cuenta solo admite números';
+    END IF;
+
 -- VALIDAR QUE EL ID DEL PROVEEDOR NO SEA NULO
     IF wid_proveedor IS NULL THEN
         RAISE EXCEPTION 'El ID del proveedor no puede ser nulo.';
@@ -477,7 +510,12 @@ $BODY$
 LANGUAGE PLPGSQL;
 
 --------------------------------------------------------------------------------------------------------------------------------------
--- FUNCIÓN DE INSERT DE FACTURAS (actualizada: id_ordencompra opcional + validaciones cruzadas)
+-- FUNCIÓN DE INSERT DE FACTURAS
+-- (04-dic-2026) La orden de compra es OBLIGATORIA: toda factura viene de una
+-- orden de compra aprobada, del mismo proveedor y con saldo por facturar.
+-- La orden se bloquea (FOR UPDATE) mientras se valida su saldo: si dos
+-- personas facturan la misma orden al tiempo, la segunda espera y ve el
+-- saldo ya descontado (no se puede facturar más que el valor de la orden).
 --------------------------------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fun_insert_cuentasxpagar (wid_factura         tab_cuentasxpagar.id_factura%TYPE,
                                                      wid_proveedor       tab_cuentasxpagar.id_proveedor%TYPE,
@@ -540,47 +578,53 @@ BEGIN
         RAISE EXCEPTION 'El proveedor % no existe.', wid_proveedor;
     END IF;
 
--- VALIDAR LA ORDEN DE COMPRA (CAMPO OPCIONAL: puede llegar NULL desde el front)
-    IF wid_ordencompra IS NOT NULL THEN
+-- VALIDAR LA ORDEN DE COMPRA (OBLIGATORIA)
+    IF wid_ordencompra IS NULL THEN
+        RAISE EXCEPTION 'La factura % debe estar ligada a una orden de compra: no se registran facturas sin orden de compra.', wid_factura;
+    END IF;
 
-        -- VALIDAR QUE EL ID DE LA ORDEN DE COMPRA SEA MAYOR A 0
-        IF wid_ordencompra <= 0 THEN
-            RAISE EXCEPTION 'El ID de la orden de compra debe ser mayor a 0.';
-        END IF;
+-- VALIDAR QUE EL ID DE LA ORDEN DE COMPRA SEA MAYOR A 0
+    IF wid_ordencompra <= 0 THEN
+        RAISE EXCEPTION 'El ID de la orden de compra debe ser mayor a 0.';
+    END IF;
 
-        -- VALIDAR QUE LA ORDEN EXISTA Y TRAER SUS DATOS PARA LAS VALIDACIONES CRUZADAS
-        SELECT id_proveedor, ind_estado, val_total
-        INTO   wordencompra_id_proveedor, wordencompra_ind_estado, wordencompra_val_total
-        FROM   tab_enc_ordcomp
-        WHERE  id_ordencompra = wid_ordencompra;
+-- VALIDAR QUE LA ORDEN EXISTA Y TRAER SUS DATOS PARA LAS VALIDACIONES CRUZADAS
+-- (FOR UPDATE: nadie más factura esta orden hasta que termine esta transacción)
+    SELECT id_proveedor, ind_estado, val_total
+    INTO   wordencompra_id_proveedor, wordencompra_ind_estado, wordencompra_val_total
+    FROM   tab_enc_ordcomp
+    WHERE  id_ordencompra = wid_ordencompra
+    FOR UPDATE;
 
-        IF NOT FOUND THEN
-            RAISE EXCEPTION 'La orden de compra % no existe.', wid_ordencompra;
-        END IF;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'La orden de compra % no existe.', wid_ordencompra;
+    END IF;
 
-        -- VALIDAR QUE LA ORDEN PERTENEZCA AL MISMO PROVEEDOR DE LA FACTURA
-        IF wordencompra_id_proveedor <> wid_proveedor THEN
-            RAISE EXCEPTION 'La orden de compra % no pertenece al proveedor % (pertenece a %).', wid_ordencompra, wid_proveedor, wordencompra_id_proveedor;
-        END IF;
+-- VALIDAR QUE LA ORDEN PERTENEZCA AL MISMO PROVEEDOR DE LA FACTURA
+    IF wordencompra_id_proveedor <> wid_proveedor THEN
+        RAISE EXCEPTION 'La orden de compra % no pertenece al proveedor % (pertenece a %).', wid_ordencompra, wid_proveedor, wordencompra_id_proveedor;
+    END IF;
 
-        -- VALIDAR QUE LA ORDEN ESTÉ APROBADA (1=Aprobado, 2=Pendiente, 3=Anulado)
-        IF wordencompra_ind_estado = 2 THEN
-            RAISE EXCEPTION 'La orden de compra % está pendiente de aprobación y no puede facturarse.', wid_ordencompra;
-        ELSIF wordencompra_ind_estado = 3 THEN
-            RAISE EXCEPTION 'La orden de compra % está anulada y no puede facturarse.', wid_ordencompra;
-        END IF;
+-- VALIDAR QUE LA ORDEN ESTÉ APROBADA (1=Aprobado, 2=Pendiente, 3=Anulado)
+    IF wordencompra_ind_estado = 2 THEN
+        RAISE EXCEPTION 'La orden de compra % está pendiente de aprobación y no puede facturarse.', wid_ordencompra;
+    ELSIF wordencompra_ind_estado = 3 THEN
+        RAISE EXCEPTION 'La orden de compra % está anulada y no puede facturarse.', wid_ordencompra;
+    END IF;
 
-        -- VALIDAR QUE LO YA FACTURADO CONTRA ESTA ORDEN + LA FACTURA NUEVA NO SUPERE EL VALOR TOTAL DE LA ORDEN
-        SELECT COALESCE(SUM(val_factura), 0)
-        INTO   wtotal_facturado
-        FROM   tab_cuentasxpagar
-        WHERE  id_ordencompra = wid_ordencompra;
+-- VALIDAR QUE LO YA FACTURADO CONTRA ESTA ORDEN + LA FACTURA NUEVA NO SUPERE EL VALOR TOTAL DE LA ORDEN
+    SELECT COALESCE(SUM(val_factura), 0)
+    INTO   wtotal_facturado
+    FROM   tab_cuentasxpagar
+    WHERE  id_ordencompra = wid_ordencompra;
 
-        IF (wtotal_facturado + wval_factura) > wordencompra_val_total THEN
-            RAISE EXCEPTION 'El valor de la factura supera el saldo disponible de la orden de compra % (disponible: %, valor total de la orden: %).',
-                wid_ordencompra, (wordencompra_val_total - wtotal_facturado), wordencompra_val_total;
-        END IF;
+    IF wtotal_facturado >= wordencompra_val_total THEN
+        RAISE EXCEPTION 'La orden de compra % ya está facturada por completo (valor de la orden: %).', wid_ordencompra, wordencompra_val_total;
+    END IF;
 
+    IF (wtotal_facturado + wval_factura) > wordencompra_val_total THEN
+        RAISE EXCEPTION 'El valor de la factura supera el saldo disponible de la orden de compra % (disponible: %, valor total de la orden: %).',
+            wid_ordencompra, (wordencompra_val_total - wtotal_facturado), wordencompra_val_total;
     END IF;
 
 -- VALIDAR QUE LA FECHA DE EMISIÓN NO SEA FUTURA
@@ -628,6 +672,12 @@ DECLARE wid_cronograma      tab_enc_cronopagos.id_cronograma%TYPE;
         wtotal_a_pagar      tab_enc_cronopagos.total_a_pagar%TYPE := 0;
 
 BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wnom_cronograma IS NOT NULL AND wnom_cronograma <> '' AND wnom_cronograma !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El nombre del cronograma solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
 
 -- VALIDAR QUE LA FECHA DE PROGRAMACIÓN NO SEA NULA
     IF wfec_programacion IS NULL THEN
@@ -768,6 +818,12 @@ DECLARE wid_archivo_plano   tab_enc_archivo_plano.id_archivo_plano%TYPE;
         wcolumna_err        TEXT;
 
 BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wnom_archivo IS NOT NULL AND wnom_archivo <> '' AND wnom_archivo !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El nombre del archivo solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
 
 -- VALIDAR QUE LOS CAMPOS NO SEAN NULOS
     IF wnom_archivo IS NULL THEN
@@ -920,6 +976,12 @@ DECLARE wbanco_cuenta       tab_bancoxprov.id_banco%TYPE;
         wcolumna_err        TEXT;
 
 BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wconcepto IS NOT NULL AND wconcepto <> '' AND wconcepto !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 \n\r.,;:¿?¡!()"''%/-]+$' THEN
+        RAISE EXCEPTION 'El concepto solo admite letras, números, espacios y los signos . , ; : ¿ ? ¡ ! ( ) - " '' %% /';
+    END IF;
 
 -- VALIDAR QUE LOS CAMPOS OBLIGATORIOS NO SEAN NULOS (concepto es opcional)
     IF wid_archivo_plano IS NULL THEN
@@ -1152,6 +1214,15 @@ CREATE OR REPLACE FUNCTION fun_insert_codigos_respuesta_banco (wid_codigo      t
 $BODY$
 BEGIN
 
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wid_codigo IS NOT NULL AND wid_codigo <> '' AND wid_codigo !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9.&-]+$' THEN
+        RAISE EXCEPTION 'El código solo admite letras, números y los signos . - &';
+    END IF;
+    IF wdes_motivo IS NOT NULL AND wdes_motivo <> '' AND wdes_motivo !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 \n\r.,;:¿?¡!()"''%/-]+$' THEN
+        RAISE EXCEPTION 'La descripción solo admite letras, números, espacios y los signos . , ; : ¿ ? ¡ ! ( ) - " '' %% /';
+    END IF;
+
 -- VALIDAR QUE LOS CAMPOS NO SEAN NULOS
     IF wid_codigo IS NULL THEN
         RAISE EXCEPTION 'El código de respuesta no puede ser nulo.';
@@ -1205,6 +1276,15 @@ CREATE OR REPLACE FUNCTION fun_insert_bancos (wid_banco     tab_bancos.id_banco%
                                               wind_estado    tab_bancos.ind_estado%TYPE) RETURNS BOOLEAN AS
 $BODY$
 BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wid_banco IS NOT NULL AND wid_banco <> '' AND wid_banco !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9.&-]+$' THEN
+        RAISE EXCEPTION 'El código del banco solo admite letras, números y los signos . - &';
+    END IF;
+    IF wnom_banco IS NOT NULL AND wnom_banco <> '' AND wnom_banco !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El nombre del banco solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
 
 -- VALIDAR QUE EL ID DEL BANCO NO SEA NULO
     IF wid_banco IS NULL THEN
@@ -1263,7 +1343,11 @@ LANGUAGE PLPGSQL;
 -- sin pagar y se pueden reintentar en un archivo plano nuevo.
 -- Una cuota sin enviar, en un archivo sin respuesta o con pago PENDIENTE (1)
 -- deja el cronograma abierto.
--- La usan fun_insert_pagos_cxp y fun_update_pagos_cxp. No se llama desde PHP.
+-- (cxp-nomina 30-nov) Las NÓMINAS del cronograma cuentan igual: cada empleado
+-- de cada nómina programada debe tener respuesta definitiva del banco
+-- (APROBADO o RECHAZADO) en el archivo plano que salió de este cronograma.
+-- La usan fun_insert_pagos_cxp, fun_update_pagos_cxp, fun_insert_pagos_nomina
+-- y fun_update_pagos_nomina. No se llama desde PHP.
 -- Devuelve TRUE si cerró el cronograma en esta llamada.
 --------------------------------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fun_cerrar_cronograma_procesado (wid_cronograma  tab_enc_cronopagos.id_cronograma%TYPE) RETURNS BOOLEAN AS
@@ -1274,7 +1358,9 @@ BEGIN
     SET    ind_estado = TRUE
     WHERE  e.id_cronograma = wid_cronograma
       AND  e.ind_estado    = FALSE
-      AND  EXISTS (SELECT 1 FROM tab_det_cronopagos d WHERE d.id_cronograma = e.id_cronograma)
+      AND  (EXISTS (SELECT 1 FROM tab_det_cronopagos        d WHERE d.id_cronograma = e.id_cronograma)
+         OR EXISTS (SELECT 1 FROM tab_det_cronopagos_nomina n WHERE n.id_cronograma = e.id_cronograma))
+      -- Cuotas de facturas: pagadas o rechazadas
       AND  NOT EXISTS (SELECT 1
                          FROM tab_det_cronopagos d
                          JOIN tab_cuotasxfactura c ON c.id_factura = d.id_factura
@@ -1286,7 +1372,23 @@ BEGIN
                                            WHERE p.id_cronograma = d.id_cronograma
                                              AND p.id_factura    = d.id_factura
                                              AND p.id_cuota      = d.id_cuota
-                                             AND p.estado_pago   = 3));
+                                             AND p.estado_pago   = 3))
+      -- Empleados de las nóminas: con respuesta definitiva del banco
+      AND  NOT EXISTS (SELECT 1
+                         FROM tab_det_cronopagos_nomina n
+                         JOIN tab_det_cxp_nomina        dc ON dc.id_cxp_nomina = n.id_cxp_nomina
+                        WHERE n.id_cronograma = e.id_cronograma
+                          AND NOT EXISTS (SELECT 1
+                                            FROM tab_det_archivo_nomina da
+                                            JOIN tab_pagos_nomina       p  ON p.id_archivo_plano = da.id_archivo_plano
+                                                                          AND p.ano_nomina       = da.ano_nomina
+                                                                          AND p.mes_nomina       = da.mes_nomina
+                                                                          AND p.val_periodo      = da.val_periodo
+                                                                          AND p.id_empleado      = da.id_empleado
+                                           WHERE da.id_cronograma = n.id_cronograma
+                                             AND da.id_cxp_nomina = n.id_cxp_nomina
+                                             AND da.id_empleado   = dc.id_empleado
+                                             AND p.estado_pago   IN (2, 3)));
 
     RETURN FOUND;
 END;
@@ -1527,9 +1629,15 @@ LANGUAGE PLPGSQL;
 
 --------------------------------------------------------------------------------------------------------------------------------------
 -- FUNCIÓN: ENVIAR NÓMINA A TESORERÍA
--- La llama el botón "Enviar nómina a Tesorería" del módulo de Nómina.
+-- La llama el botón "Enviar a Tesorería" del módulo de Nómina.
 --
---   SELECT fun_enviar_nomina_tesoreria(2026, 11, 1);   -- devuelve el id del archivo plano
+--   SELECT fun_enviar_nomina_tesoreria(2026, 11, 2);   -- devuelve el id de la cuenta por pagar de nómina
+--
+-- (cxp-nomina 30-nov) Ya NO crea el archivo plano. Crea una CUENTA POR PAGAR
+-- DE NÓMINA (tab_enc_cxp_nomina + tab_det_cxp_nomina) que Tesorería revisa en
+-- Cuentas por pagar → Nómina, programa en un cronograma de pagos y desde ahí
+-- genera el archivo plano. La cuenta de origen y la fecha de pago las elige
+-- Tesorería al generar el archivo, por eso aquí ya no se piden.
 --
 -- - Toma los empleados del periodo con estado_pago 0 (sin enviar) o 3
 --   (rechazados por el banco: se reenvían con la cuenta corregida), que no
@@ -1538,26 +1646,20 @@ LANGUAGE PLPGSQL;
 --   (trg_bloquear_nomina_enviada) hasta que Tesorería la devuelva.
 -- - Valida banco y cuenta de cada empleado; si alguno falla no se envía nada
 --   y el mensaje dice quiénes.
--- - Encabezado normal (el mismo de todos los archivos planos): la primera
---   cuenta activa de la empresa y la próxima fecha de pago válida. Tesorería
---   puede cambiar cuenta, fecha y nombre antes de descargarlo. El periodo no
---   va en el encabezado: está en cada línea de tab_det_archivo_nomina.
--- - Deja los empleados enviados en estado_pago = 1.
+-- - Guarda una copia de los datos bancarios y del neto de cada empleado.
+-- - Deja los empleados enviados en estado_pago = 1 (y sin archivo plano).
+-- - Nombre: NOMINA_2026_11_P2, y _R2, _R3... en los reenvíos del periodo.
 --------------------------------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fun_enviar_nomina_tesoreria (wano_nomina   tab_nomina.ano_nomina%TYPE,
                                                         wmes_nomina   tab_nomina.mes_nomina%TYPE,
                                                         wval_periodo  tab_nomina.val_periodo%TYPE) RETURNS DECIMAL AS
 $BODY$
 
-DECLARE wid_archivo_plano   tab_enc_archivo_plano.id_archivo_plano%TYPE;
-        wid_empresa         tab_pmtros_grales.id_empresa%TYPE;
-        wnom_empresa        tab_pmtros_grales.nom_empresa%TYPE;
-        wcta                RECORD;
-        wfecha_aplicacion   DATE;
-        wnom_archivo        tab_enc_archivo_plano.nom_archivo%TYPE;
-        wconcepto           VARCHAR(80);
-        wenvios_previos     INTEGER;
+DECLARE wid_cxp_nomina      tab_enc_cxp_nomina.id_cxp_nomina%TYPE;
+        wnum_envio          tab_enc_cxp_nomina.num_envio%TYPE;
+        wnom_cxp_nomina     tab_enc_cxp_nomina.nom_cxp_nomina%TYPE;
         wcantidad           INTEGER;
+        wtotal              NUMERIC;
         werrores            TEXT;
         wcant_errores       INTEGER;
 
@@ -1596,7 +1698,8 @@ BEGIN
       FOR UPDATE;
 
 -- ¿HAY EMPLEADOS PARA ENVIAR? (sin enviar o rechazados, con neto mayor a cero)
-    SELECT COUNT(id_empleado) INTO wcantidad
+    SELECT COUNT(*), COALESCE(SUM(val_neto), 0)
+      INTO wcantidad, wtotal
       FROM tab_nomina
      WHERE ano_nomina  = wano_nomina
        AND mes_nomina  = wmes_nomina
@@ -1611,8 +1714,12 @@ BEGIN
             wano_nomina, LPAD(wmes_nomina::TEXT, 2, '0'), wval_periodo;
     END IF;
 
+    IF wtotal > 9999999999 THEN
+        RAISE EXCEPTION 'El total de la nómina (%) supera el máximo que admite una cuenta por pagar (9.999.999.999).', wtotal;
+    END IF;
+
 -- VALIDAR DATOS BANCARIOS DE CADA EMPLEADO (se listan todos los que fallan)
-    SELECT COUNT(x.motivo),
+    SELECT COUNT(*),
            STRING_AGG(x.motivo, '; ' ORDER BY x.motivo)
       INTO wcant_errores, werrores
       FROM (SELECT TRIM(e.nom_empleado || ' ' || e.ape_empleado) || ' (' || n.id_empleado || '): ' ||
@@ -1640,81 +1747,38 @@ BEGIN
         RAISE EXCEPTION 'No se envió la nómina: % empleado(s) con datos bancarios incompletos. %', wcant_errores, werrores;
     END IF;
 
--- EMPRESA (Parámetros Generales)
-    SELECT id_empresa, nom_empresa
-      INTO wid_empresa, wnom_empresa
-      FROM tab_pmtros_grales
-     WHERE ind_borrado = FALSE
-     ORDER BY id_empresa
-     LIMIT 1;
+-- NÚMERO DE ENVÍO Y NOMBRE: NOMINA_2026_11_P2, y _R2, _R3... si el periodo
+-- ya se había enviado antes (aunque Tesorería lo haya devuelto)
+    LOCK TABLE tab_enc_cxp_nomina IN SHARE ROW EXCLUSIVE MODE;   -- el MAX + 1 no se cruza con otro envío
 
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'No hay empresa configurada en Parámetros Generales.';
-    END IF;
-
--- CUENTA DE ORIGEN: la primera cuenta activa de la empresa con banco activo
--- (mismo orden que el select de Archivo Plano). Tesorería la puede cambiar.
-    SELECT c.cta_empresa, c.id_banco, c.ind_tipocuenta
-      INTO wcta
-      FROM tab_ctas_empresa c
-      JOIN tab_bancos       b ON b.id_banco = c.id_banco
-     WHERE c.id_empresa  = wid_empresa
-       AND c.ind_borrado = FALSE
-       AND b.ind_borrado = FALSE
-       AND b.ind_estado  = TRUE
-     ORDER BY b.nom_banco, c.cta_empresa
-     LIMIT 1;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'Tesorería no tiene cuentas bancarias activas para pagar la nómina. Avise a Tesorería.';
-    END IF;
-
--- FECHA DE APLICACIÓN: próximo día de pago que no sea festivo
-    IF NOT EXISTS (SELECT 1 FROM tab_pmtros_tescxp WHERE id_empresa = wid_empresa AND ind_borrado = FALSE) THEN
-        RAISE EXCEPTION 'Tesorería no tiene configurados los días de pago (Parámetros de Tesorería). Avise a Tesorería.';
-    END IF;
-
-    wfecha_aplicacion := fun_proxima_fecha_pago(wid_empresa, CURRENT_DATE);
-    IF wfecha_aplicacion IS NULL THEN
-        RAISE EXCEPTION 'No se encontró una fecha de pago válida en los próximos 120 días. Revise Parámetros de Tesorería y Festivos.';
-    END IF;
-
--- NOMBRE: NOMINA_2026_11_P1, y _R2, _R3... si el periodo ya se había enviado antes
--- (archivos con líneas de ese periodo en tab_det_archivo_nomina)
-    SELECT COUNT(DISTINCT id_archivo_plano) INTO wenvios_previos
-      FROM tab_det_archivo_nomina
+    SELECT COALESCE(MAX(num_envio), 0) + 1 INTO wnum_envio
+      FROM tab_enc_cxp_nomina
      WHERE ano_nomina  = wano_nomina
        AND mes_nomina  = wmes_nomina
        AND val_periodo = wval_periodo;
 
-    wnom_archivo := 'NOMINA_' || wano_nomina || '_' || LPAD(wmes_nomina::TEXT, 2, '0') || '_P' || wval_periodo
-                 || CASE WHEN wenvios_previos > 0 THEN '_R' || (wenvios_previos + 1) ELSE '' END;
+    wnom_cxp_nomina := 'NOMINA_' || wano_nomina || '_' || LPAD(wmes_nomina::TEXT, 2, '0') || '_P' || wval_periodo
+                    || CASE WHEN wnum_envio > 1 THEN '_R' || wnum_envio ELSE '' END;
 
-    wconcepto := 'Nomina ' || wano_nomina || '-' || LPAD(wmes_nomina::TEXT, 2, '0') || ' periodo ' || wval_periodo;
+    SELECT COALESCE(MAX(id_cxp_nomina), 0) + 1 INTO wid_cxp_nomina
+      FROM tab_enc_cxp_nomina;
 
--- ENCABEZADO (el mismo de todos los archivos planos)
-    LOCK TABLE tab_enc_archivo_plano IN SHARE ROW EXCLUSIVE MODE;   -- el MAX + 1 no se cruza con otro envío
-
-    SELECT COALESCE(MAX(id_archivo_plano), 0) + 1 INTO wid_archivo_plano
-      FROM tab_enc_archivo_plano;
-
-    INSERT INTO tab_enc_archivo_plano (id_archivo_plano, nom_archivo, id_empresa, nom_empresa, id_banco,
-                                       ind_tipocuenta, cta_empresa, fecha_aplicacion)
-    VALUES                            (wid_archivo_plano, wnom_archivo, wid_empresa, TRIM(wnom_empresa), wcta.id_banco,
-                                       wcta.ind_tipocuenta, wcta.cta_empresa, wfecha_aplicacion);
+-- ENCABEZADO: la "foto" del envío (empleados y total)
+    INSERT INTO tab_enc_cxp_nomina (id_cxp_nomina, nom_cxp_nomina, ano_nomina, mes_nomina, val_periodo,
+                                    num_envio, cant_empleados, val_total, id_usuario_envio)
+    VALUES                         (wid_cxp_nomina, wnom_cxp_nomina, wano_nomina, wmes_nomina, wval_periodo,
+                                    wnum_envio, wcantidad, wtotal, fun_usuario_erp());
 
 -- DETALLE: copia de los datos bancarios del empleado y el neto a pagar
-    INSERT INTO tab_det_archivo_nomina (id_archivo_plano, ano_nomina, mes_nomina, val_periodo, id_empleado,
-                                        id_tipo, nom_empleado, id_banco, ind_tipocuenta, num_cuenta,
-                                        val_a_pagar, concepto)
-    SELECT wid_archivo_plano, n.ano_nomina, n.mes_nomina, n.val_periodo, n.id_empleado,
+    INSERT INTO tab_det_cxp_nomina (id_cxp_nomina, ano_nomina, mes_nomina, val_periodo, id_empleado,
+                                    id_tipo, nom_empleado, id_banco, ind_tipocuenta, num_cuenta, val_a_pagar)
+    SELECT wid_cxp_nomina, n.ano_nomina, n.mes_nomina, n.val_periodo, n.id_empleado,
            e.id_tipo,
            LEFT(TRIM(e.nom_empleado || ' ' || e.ape_empleado), 100),
            e.id_banco,
            COALESCE(e.ind_tipocuenta, FALSE),
            e.num_cuenta,
-           n.val_neto,
-           wconcepto
+           n.val_neto
       FROM tab_nomina    n
       JOIN tab_empleados e ON e.id_empleado = n.id_empleado
      WHERE n.ano_nomina  = wano_nomina
@@ -1725,17 +1789,343 @@ BEGIN
        AND n.ind_pagado  IS NOT TRUE
        AND n.val_neto    > 0;
 
--- MARCAR LOS EMPLEADOS COMO ENVIADOS
+-- MARCAR LOS EMPLEADOS COMO ENVIADOS A TESORERÍA (todavía sin archivo plano)
     UPDATE tab_nomina n
        SET estado_pago      = 1,
            fec_pago         = NULL,
-           id_archivo_plano = wid_archivo_plano
-      FROM tab_det_archivo_nomina d
-     WHERE d.id_archivo_plano = wid_archivo_plano
-       AND n.ano_nomina       = d.ano_nomina
-       AND n.mes_nomina       = d.mes_nomina
-       AND n.val_periodo      = d.val_periodo
-       AND n.id_empleado      = d.id_empleado;
+           id_archivo_plano = NULL
+      FROM tab_det_cxp_nomina d
+     WHERE d.id_cxp_nomina = wid_cxp_nomina
+       AND n.ano_nomina    = d.ano_nomina
+       AND n.mes_nomina    = d.mes_nomina
+       AND n.val_periodo   = d.val_periodo
+       AND n.id_empleado   = d.id_empleado;
+
+    RETURN wid_cxp_nomina;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, SQLERRM);
+END;
+$BODY$
+LANGUAGE PLPGSQL;
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- FUNCIÓN AUXILIAR: ESTADO DE UNA CUENTA POR PAGAR DE NÓMINA
+-- El estado no se guarda: sale de dónde está la nómina en el flujo.
+--     DEVUELTA      Tesorería la devolvió a Gestión Humana
+--     PENDIENTE     recibida, falta incluirla en un cronograma
+--     PROGRAMADA    está en un cronograma, sin archivo plano
+--     EN_ARCHIVO    tiene archivo plano, todavía sin descargar
+--     EN_BANCO      archivo descargado; faltan respuestas del banco
+--     PAGADA        el banco aprobó a todos los empleados
+--     CON_RECHAZOS  el banco ya respondió todo y rechazó a alguno
+--                   (Gestión Humana corrige y los reenvía: cuenta por pagar nueva)
+-- NULL si no existe.
+--------------------------------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fun_estado_cxp_nomina (wid_cxp_nomina  tab_enc_cxp_nomina.id_cxp_nomina%TYPE) RETURNS VARCHAR AS
+$BODY$
+DECLARE wind_devuelta   tab_enc_cxp_nomina.ind_devuelta%TYPE;
+        wid_archivo     tab_det_archivo_nomina.id_archivo_plano%TYPE;
+        wind_generado   tab_enc_archivo_plano.ind_generado%TYPE;
+        wsin_respuesta  INTEGER;
+        wrechazados     INTEGER;
+BEGIN
+    SELECT ind_devuelta INTO wind_devuelta
+      FROM tab_enc_cxp_nomina
+     WHERE id_cxp_nomina = wid_cxp_nomina;
+
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    IF wind_devuelta THEN
+        RETURN 'DEVUELTA';
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM tab_det_cronopagos_nomina WHERE id_cxp_nomina = wid_cxp_nomina) THEN
+        RETURN 'PENDIENTE';
+    END IF;
+
+    SELECT da.id_archivo_plano INTO wid_archivo
+      FROM tab_det_archivo_nomina da
+     WHERE da.id_cxp_nomina = wid_cxp_nomina
+     LIMIT 1;
+
+    IF NOT FOUND THEN
+        RETURN 'PROGRAMADA';
+    END IF;
+
+    SELECT ind_generado INTO wind_generado
+      FROM tab_enc_archivo_plano
+     WHERE id_archivo_plano = wid_archivo;
+
+    IF NOT wind_generado THEN
+        RETURN 'EN_ARCHIVO';
+    END IF;
+
+    -- Cada línea del archivo tiene a lo sumo una respuesta (fun_insert_pagos_nomina)
+    SELECT COUNT(*) FILTER (WHERE p.estado_pago IS NULL OR p.estado_pago = 1),
+           COUNT(*) FILTER (WHERE p.estado_pago = 3)
+      INTO wsin_respuesta, wrechazados
+      FROM tab_det_archivo_nomina da
+      LEFT JOIN tab_pagos_nomina  p ON p.id_archivo_plano = da.id_archivo_plano
+                                   AND p.ano_nomina       = da.ano_nomina
+                                   AND p.mes_nomina       = da.mes_nomina
+                                   AND p.val_periodo      = da.val_periodo
+                                   AND p.id_empleado      = da.id_empleado
+     WHERE da.id_archivo_plano = wid_archivo
+       AND da.id_cxp_nomina    = wid_cxp_nomina;
+
+    IF wsin_respuesta > 0 THEN
+        RETURN 'EN_BANCO';
+    END IF;
+
+    RETURN CASE WHEN wrechazados > 0 THEN 'CON_RECHAZOS' ELSE 'PAGADA' END;
+END;
+$BODY$
+LANGUAGE PLPGSQL STABLE;
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- FUNCIÓN DE INSERT: PROGRAMAR UNA NÓMINA EN UN CRONOGRAMA DE PAGOS
+-- La nómina entra completa (todos sus empleados) y a un solo cronograma.
+-- Solo cronogramas pendientes y nóminas PENDIENTES (recibidas, sin programar).
+-- val_a_pagar es el total de la nómina; trg_calcular_total_cronograma_nomina
+-- lo suma al total del cronograma.
+--------------------------------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fun_insert_det_cronopagos_nomina (wid_cronograma  tab_det_cronopagos_nomina.id_cronograma%TYPE,
+                                                             wid_cxp_nomina  tab_det_cronopagos_nomina.id_cxp_nomina%TYPE) RETURNS BOOLEAN AS
+$BODY$
+DECLARE wcxp            RECORD;
+        wcrono_cerrado  tab_enc_cronopagos.ind_estado%TYPE;
+        wid_crono_prev  tab_det_cronopagos_nomina.id_cronograma%TYPE;
+        wtotal          NUMERIC;
+BEGIN
+
+    IF wid_cronograma IS NULL THEN
+        RAISE EXCEPTION 'El ID del cronograma no puede ser nulo.';
+    END IF;
+
+    IF wid_cxp_nomina IS NULL THEN
+        RAISE EXCEPTION 'El ID de la nómina por pagar no puede ser nulo.';
+    END IF;
+
+-- EL CRONOGRAMA EXISTE, ESTÁ ACTIVO Y PENDIENTE
+    SELECT ind_estado INTO wcrono_cerrado
+      FROM tab_enc_cronopagos
+     WHERE id_cronograma = wid_cronograma
+       AND ind_borrado   = FALSE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El cronograma % no existe o está inactivo.', wid_cronograma;
+    END IF;
+
+    IF wcrono_cerrado THEN
+        RAISE EXCEPTION 'El cronograma % ya fue pagado: no admite más pagos.', wid_cronograma;
+    END IF;
+
+-- LA NÓMINA EXISTE Y NO FUE DEVUELTA (FOR UPDATE: dos programaciones a la vez no la duplican)
+    SELECT nom_cxp_nomina, ind_devuelta INTO wcxp
+      FROM tab_enc_cxp_nomina
+     WHERE id_cxp_nomina = wid_cxp_nomina
+       FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'La nómina por pagar % no existe.', wid_cxp_nomina;
+    END IF;
+
+    IF wcxp.ind_devuelta THEN
+        RAISE EXCEPTION 'La nómina % fue devuelta a Gestión Humana y no se puede programar.', wcxp.nom_cxp_nomina;
+    END IF;
+
+-- UNA NÓMINA VA A UN SOLO CRONOGRAMA
+    SELECT id_cronograma INTO wid_crono_prev
+      FROM tab_det_cronopagos_nomina
+     WHERE id_cxp_nomina = wid_cxp_nomina;
+
+    IF FOUND THEN
+        RAISE EXCEPTION 'La nómina % ya está programada en el cronograma %.', wcxp.nom_cxp_nomina, wid_crono_prev;
+    END IF;
+
+-- VALOR: la suma de sus empleados
+    SELECT COALESCE(SUM(val_a_pagar), 0) INTO wtotal
+      FROM tab_det_cxp_nomina
+     WHERE id_cxp_nomina = wid_cxp_nomina;
+
+    IF wtotal <= 0 THEN
+        RAISE EXCEPTION 'La nómina % no tiene empleados por pagar.', wcxp.nom_cxp_nomina;
+    END IF;
+
+    INSERT INTO tab_det_cronopagos_nomina (id_cronograma, id_cxp_nomina, val_a_pagar)
+    VALUES                                (wid_cronograma, wid_cxp_nomina, wtotal);
+
+    RETURN TRUE;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, SQLERRM);
+END;
+$BODY$
+LANGUAGE PLPGSQL;
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- FUNCIÓN: CREAR EL ARCHIVO PLANO DE UNA NÓMINA PROGRAMADA
+-- La llama Archivo plano → Nuevo archivo plano, eligiendo un cronograma y una
+-- de sus nóminas. Encabezado + líneas en UNA sola llamada: si algo falla,
+-- PostgreSQL deshace todo. Devuelve el id del archivo plano.
+--
+-- - El encabezado lo valida fun_insert_enc_archivo_plano (cuenta de origen
+--   activa, día de pago, no festivo...), igual que los de proveedores.
+-- - Las líneas son la copia de tab_det_cxp_nomina (lo que envió Gestión
+--   Humana), con id_cronograma e id_cxp_nomina.
+-- - Una nómina va en un solo archivo. Si hay que corregir el archivo antes de
+--   descargarlo, se anula (fun_anular_archivo_nomina) y se crea otro.
+-- - Deja en tab_nomina el archivo de cada empleado (id_archivo_plano).
+--------------------------------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fun_crear_archivo_nomina (wnom_archivo        tab_enc_archivo_plano.nom_archivo%TYPE,
+                                                     wid_empresa         tab_enc_archivo_plano.id_empresa%TYPE,
+                                                     wnom_empresa        tab_enc_archivo_plano.nom_empresa%TYPE,
+                                                     wid_banco           tab_enc_archivo_plano.id_banco%TYPE,
+                                                     wind_tipocuenta     tab_enc_archivo_plano.ind_tipocuenta%TYPE,
+                                                     wcta_empresa        tab_enc_archivo_plano.cta_empresa%TYPE,
+                                                     wfecha_aplicacion   tab_enc_archivo_plano.fecha_aplicacion%TYPE,
+                                                     wid_cronograma      tab_det_cronopagos_nomina.id_cronograma%TYPE,
+                                                     wid_cxp_nomina      tab_det_cronopagos_nomina.id_cxp_nomina%TYPE,
+                                                     wconcepto           tab_det_archivo_nomina.concepto%TYPE) RETURNS DECIMAL AS
+$BODY$
+DECLARE wid_archivo_plano   tab_enc_archivo_plano.id_archivo_plano%TYPE;
+        wcxp                RECORD;
+        wcrono              RECORD;
+        wid_archivo_prev    tab_det_archivo_nomina.id_archivo_plano%TYPE;
+        wconcepto_final     tab_det_archivo_nomina.concepto%TYPE;
+        wcant_errores       INTEGER;
+        werrores            TEXT;
+BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- El nombre lo valida fun_insert_enc_archivo_plano; el concepto va directo al detalle.
+    IF wconcepto IS NOT NULL AND wconcepto <> '' AND wconcepto !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 \n\r.,;:¿?¡!()"''%/-]+$' THEN
+        RAISE EXCEPTION 'El concepto solo admite letras, números, espacios y los signos . , ; : ¿ ? ¡ ! ( ) - " '' %% /';
+    END IF;
+
+    IF wid_cronograma IS NULL OR wid_cxp_nomina IS NULL THEN
+        RAISE EXCEPTION 'Indique el cronograma y la nómina del archivo plano.';
+    END IF;
+
+-- FORMATO DEL CONCEPTO (mismo patrón que fun_insert_det_archivo_plano)
+    IF wconcepto IS NOT NULL AND wconcepto <> '' AND wconcepto !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 \n\r.,;:¿?¡!()"''%/-]+$' THEN
+        RAISE EXCEPTION 'El concepto solo admite letras, números, espacios y los signos . , ; : ¿ ? ¡ ! ( ) - " '' %% /';
+    END IF;
+
+    IF wconcepto IS NOT NULL AND LENGTH(wconcepto) > 80 THEN
+        RAISE EXCEPTION 'El concepto no puede superar 80 caracteres.';
+    END IF;
+
+-- LA NÓMINA ESTÁ PROGRAMADA EN ESE CRONOGRAMA (FOR UPDATE: dos archivos a la vez no la duplican)
+    PERFORM 1
+       FROM tab_det_cronopagos_nomina
+      WHERE id_cronograma = wid_cronograma
+        AND id_cxp_nomina = wid_cxp_nomina
+        FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'La nómina % no está programada en el cronograma %.', wid_cxp_nomina, wid_cronograma;
+    END IF;
+
+    SELECT nom_cxp_nomina, ano_nomina, mes_nomina, val_periodo, ind_devuelta INTO wcxp
+      FROM tab_enc_cxp_nomina
+     WHERE id_cxp_nomina = wid_cxp_nomina;
+
+    IF wcxp.ind_devuelta THEN
+        RAISE EXCEPTION 'La nómina % fue devuelta a Gestión Humana.', wcxp.nom_cxp_nomina;
+    END IF;
+
+-- EL CRONOGRAMA SIGUE PENDIENTE
+    SELECT ind_estado, ind_borrado INTO wcrono
+      FROM tab_enc_cronopagos
+     WHERE id_cronograma = wid_cronograma;
+
+    IF wcrono.ind_borrado THEN
+        RAISE EXCEPTION 'El cronograma % está inactivo.', wid_cronograma;
+    END IF;
+
+    IF wcrono.ind_estado THEN
+        RAISE EXCEPTION 'El cronograma % ya fue pagado.', wid_cronograma;
+    END IF;
+
+-- UNA NÓMINA VA EN UN SOLO ARCHIVO PLANO
+    SELECT id_archivo_plano INTO wid_archivo_prev
+      FROM tab_det_archivo_nomina
+     WHERE id_cxp_nomina = wid_cxp_nomina
+     LIMIT 1;
+
+    IF FOUND THEN
+        RAISE EXCEPTION 'La nómina % ya está en el archivo plano %. Si hay que corregirlo y no se ha descargado, anúlelo y cree uno nuevo.',
+            wcxp.nom_cxp_nomina, wid_archivo_prev;
+    END IF;
+
+-- LOS EMPLEADOS SIGUEN ENVIADOS A TESORERÍA (estado_pago = 1)
+    IF EXISTS (SELECT 1
+                 FROM tab_det_cxp_nomina d
+                 JOIN tab_nomina         n ON n.ano_nomina  = d.ano_nomina
+                                          AND n.mes_nomina  = d.mes_nomina
+                                          AND n.val_periodo = d.val_periodo
+                                          AND n.id_empleado = d.id_empleado
+                WHERE d.id_cxp_nomina = wid_cxp_nomina
+                  AND n.estado_pago  <> 1) THEN
+        RAISE EXCEPTION 'La nómina % tiene empleados que ya no están pendientes de pago en Gestión Humana. Revise con Nómina antes de generar el archivo.',
+            wcxp.nom_cxp_nomina;
+    END IF;
+
+-- LOS BANCOS DE DESTINO SIGUEN ACTIVOS
+    SELECT COUNT(*), STRING_AGG(d.nom_empleado || ' (' || b.nom_banco || ')', ', ' ORDER BY d.nom_empleado)
+      INTO wcant_errores, werrores
+      FROM tab_det_cxp_nomina d
+      JOIN tab_bancos         b ON b.id_banco = d.id_banco
+     WHERE d.id_cxp_nomina = wid_cxp_nomina
+       AND (b.ind_borrado OR NOT b.ind_estado);
+
+    IF wcant_errores > 0 THEN
+        RAISE EXCEPTION 'No se puede generar el archivo: % empleado(s) tienen la cuenta en un banco inactivo: %. Quite la nómina del cronograma y devuélvala a Gestión Humana para que corrija las cuentas.',
+            wcant_errores, werrores;
+    END IF;
+
+-- ENCABEZADO (las mismas validaciones de todos los archivos planos)
+    LOCK TABLE tab_enc_archivo_plano IN SHARE ROW EXCLUSIVE MODE;   -- el MAX + 1 no se cruza con otro archivo
+
+    PERFORM fun_insert_enc_archivo_plano(wnom_archivo, wid_empresa, wnom_empresa, wid_banco,
+                                         wind_tipocuenta, wcta_empresa, wfecha_aplicacion);
+
+    SELECT MAX(id_archivo_plano) INTO wid_archivo_plano
+      FROM tab_enc_archivo_plano;
+
+-- DETALLE: la copia que envió Gestión Humana
+    wconcepto_final := COALESCE(NULLIF(TRIM(wconcepto), ''),
+                                'Nomina ' || wcxp.ano_nomina || '-' || LPAD(wcxp.mes_nomina::TEXT, 2, '0') || ' periodo ' || wcxp.val_periodo);
+
+    INSERT INTO tab_det_archivo_nomina (id_archivo_plano, ano_nomina, mes_nomina, val_periodo, id_empleado,
+                                        id_tipo, nom_empleado, id_banco, ind_tipocuenta, num_cuenta,
+                                        val_a_pagar, concepto, id_cronograma, id_cxp_nomina)
+    SELECT wid_archivo_plano, d.ano_nomina, d.mes_nomina, d.val_periodo, d.id_empleado,
+           d.id_tipo, d.nom_empleado, d.id_banco, d.ind_tipocuenta, d.num_cuenta,
+           d.val_a_pagar, wconcepto_final, wid_cronograma, wid_cxp_nomina
+      FROM tab_det_cxp_nomina d
+     WHERE d.id_cxp_nomina = wid_cxp_nomina;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'La nómina % no tiene empleados por pagar.', wcxp.nom_cxp_nomina;
+    END IF;
+
+-- Gestión Humana ve en qué archivo va cada empleado
+    UPDATE tab_nomina n
+       SET id_archivo_plano = wid_archivo_plano
+      FROM tab_det_cxp_nomina d
+     WHERE d.id_cxp_nomina = wid_cxp_nomina
+       AND n.ano_nomina    = d.ano_nomina
+       AND n.mes_nomina    = d.mes_nomina
+       AND n.val_periodo   = d.val_periodo
+       AND n.id_empleado   = d.id_empleado
+       AND n.estado_pago   = 1;
 
     RETURN wid_archivo_plano;
 
@@ -1838,6 +2228,7 @@ CREATE OR REPLACE FUNCTION fun_insert_pagos_nomina (wid_archivo_plano  tab_pagos
 $BODY$
 DECLARE wid_pago        tab_pagos_nomina.id_pago_nomina%TYPE;
         wval_pago       tab_det_archivo_nomina.val_a_pagar%TYPE;
+        wid_cronograma  tab_det_archivo_nomina.id_cronograma%TYPE;
         wid_banco       tab_enc_archivo_plano.id_banco%TYPE;
         wind_generado   tab_enc_archivo_plano.ind_generado%TYPE;
         wfec_generacion tab_enc_archivo_plano.fec_generacion%TYPE;
@@ -1878,8 +2269,8 @@ BEGIN
         RAISE EXCEPTION 'El archivo plano % todavía no ha sido generado; no puede tener respuesta del banco.', wid_archivo_plano;
     END IF;
 
--- EL EMPLEADO ESTÁ EN ESE ARCHIVO
-    SELECT val_a_pagar INTO wval_pago
+-- EL EMPLEADO ESTÁ EN ESE ARCHIVO (y de qué cronograma salió)
+    SELECT val_a_pagar, id_cronograma INTO wval_pago, wid_cronograma
       FROM tab_det_archivo_nomina
      WHERE id_archivo_plano = wid_archivo_plano
        AND ano_nomina       = wano_nomina
@@ -1936,6 +2327,13 @@ BEGIN
                                   wfec_pago, wval_pago, westado_pago, wid_codigo, wid_banco);
 
     PERFORM fun_aplicar_respuesta_nomina(wano_nomina, wmes_nomina, wval_periodo, wid_empleado, westado_pago, wfec_pago);
+
+-- (cxp-nomina 30-nov) Si con esta respuesta el banco ya respondió todo el
+-- cronograma (cuotas y empleados), se cierra. Los archivos viejos, que Nómina
+-- enviaba directo, no tienen cronograma.
+    IF wid_cronograma IS NOT NULL AND westado_pago IN (2, 3) THEN
+        PERFORM fun_cerrar_cronograma_procesado(wid_cronograma);
+    END IF;
 
     RETURN TRUE;
 
@@ -2014,7 +2412,7 @@ BEGIN
       FOR UPDATE;
 
 -- ¿HAY CUOTAS PARA ENVIAR?
-    SELECT COUNT(c.id_cuota) INTO wcantidad
+    SELECT COUNT(*) INTO wcantidad
       FROM tab_cuotas_inversion c
       JOIN tab_inversiones      n ON n.id_proyecto = c.id_proyecto AND n.id_inversor = c.id_inversor
      WHERE c.ind_aprobada     = TRUE
@@ -2029,7 +2427,7 @@ BEGIN
     END IF;
 
 -- VALIDAR LOS DATOS BANCARIOS DE CADA CUOTA (se listan todas las que fallan)
-    SELECT COUNT(x.motivo),
+    SELECT COUNT(*),
            STRING_AGG(x.motivo, '; ' ORDER BY x.motivo)
       INTO wcant_errores, werrores
       FROM (SELECT COALESCE(TRIM(i.nom_inversor), '') || ' (' || c.id_inversor || ', proyecto ' || c.id_proyecto || ', cuota ' || c.id_cuota || '): ' ||
@@ -2104,7 +2502,7 @@ BEGIN
 -- inversiones (los que tienen líneas en tab_det_archivo_inversion) con ese nombre.
     wnom_base := 'INVERSION_' || TO_CHAR(wfec_corte, 'YYYY_MM_DD');
 
-    SELECT COUNT(a.nom_archivo) INTO wenvios_previos
+    SELECT COUNT(*) INTO wenvios_previos
       FROM tab_enc_archivo_plano a
      WHERE (a.nom_archivo = wnom_base OR a.nom_archivo LIKE wnom_base || '\_R%')
        AND EXISTS (SELECT 1 FROM tab_det_archivo_inversion d WHERE d.id_archivo_plano = a.id_archivo_plano);
@@ -2436,6 +2834,12 @@ CREATE OR REPLACE FUNCTION fun_insert_inconsistencia_respuesta (wid_archivo_plan
                                                                 westado_respuesta   VARCHAR) RETURNS BOOLEAN AS
 $BODY$
 BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- PHP manda 'FORMATO NO VÁLIDO' cuando la celda del banco trae caracteres no permitidos.
+    IF wval_banco IS NOT NULL AND wval_banco <> '' AND wval_banco !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El dato del banco solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
     IF NOT EXISTS (SELECT 1 FROM tab_enc_archivo_plano WHERE id_archivo_plano = wid_archivo_plano) THEN
         RAISE EXCEPTION 'El archivo plano % no existe.', wid_archivo_plano;
     END IF;
@@ -2550,29 +2954,53 @@ $BODY$
 LANGUAGE PLPGSQL;
 
 
--- Crea un cronograma de pagos con sus cuotas. Devuelve su id.
--- wcuotas: [{"id_factura":..,"id_cuota":..}, ...]
+-- Crea un cronograma de pagos con sus cuotas y sus nóminas. Devuelve su id.
+-- wcuotas:  [{"id_factura":..,"id_cuota":..}, ...]
+-- wnominas: [{"id_cxp_nomina":..}, ...]   (cxp-nomina 30-nov)
+-- Debe llevar al menos una cuota o una nómina.
 CREATE OR REPLACE FUNCTION fun_crear_cronograma (wnom_cronograma     tab_enc_cronopagos.nom_cronograma%TYPE,
                                                  wfec_programacion   tab_enc_cronopagos.fec_programacion%TYPE,
-                                                 wcuotas             JSONB) RETURNS DECIMAL AS
+                                                 wcuotas             JSONB,
+                                                 wnominas            JSONB DEFAULT '[]'::JSONB) RETURNS DECIMAL AS
 $BODY$
 DECLARE wid_cronograma  tab_enc_cronopagos.id_cronograma%TYPE;
         wcuota          JSONB;
+        wnomina         JSONB;
+        wcant_cuotas    INTEGER := 0;
+        wcant_nominas   INTEGER := 0;
 BEGIN
-    IF wcuotas IS NULL OR jsonb_typeof(wcuotas) <> 'array' OR jsonb_array_length(wcuotas) = 0 THEN
-        RAISE EXCEPTION 'Seleccione al menos una cuota para el cronograma.';
+    IF wcuotas IS NOT NULL AND jsonb_typeof(wcuotas) = 'array' THEN
+        wcant_cuotas := jsonb_array_length(wcuotas);
     END IF;
+    IF wnominas IS NOT NULL AND jsonb_typeof(wnominas) = 'array' THEN
+        wcant_nominas := jsonb_array_length(wnominas);
+    END IF;
+
+    IF wcant_cuotas + wcant_nominas = 0 THEN
+        RAISE EXCEPTION 'Seleccione al menos una cuota o una nómina para el cronograma.';
+    END IF;
+
+    LOCK TABLE tab_enc_cronopagos IN SHARE ROW EXCLUSIVE MODE;   -- el MAX de abajo es el cronograma de esta llamada
 
     PERFORM fun_insert_enc_cronopagos(wnom_cronograma, wfec_programacion);
 
     -- El cronograma recién creado (mismo criterio que usaba el PHP)
     SELECT MAX(id_cronograma) INTO wid_cronograma FROM tab_enc_cronopagos;
 
-    FOR wcuota IN SELECT * FROM jsonb_array_elements(wcuotas) LOOP
-        PERFORM fun_insert_det_cronopagos(wid_cronograma,
-                                          (wcuota->>'id_factura')::DECIMAL,
-                                          (wcuota->>'id_cuota')::DECIMAL);
-    END LOOP;
+    IF wcant_cuotas > 0 THEN
+        FOR wcuota IN SELECT * FROM jsonb_array_elements(wcuotas) LOOP
+            PERFORM fun_insert_det_cronopagos(wid_cronograma,
+                                              (wcuota->>'id_factura')::DECIMAL,
+                                              (wcuota->>'id_cuota')::DECIMAL);
+        END LOOP;
+    END IF;
+
+    IF wcant_nominas > 0 THEN
+        FOR wnomina IN SELECT * FROM jsonb_array_elements(wnominas) LOOP
+            PERFORM fun_insert_det_cronopagos_nomina(wid_cronograma,
+                                                     (wnomina->>'id_cxp_nomina')::DECIMAL);
+        END LOOP;
+    END IF;
 
     RETURN wid_cronograma;
 END;

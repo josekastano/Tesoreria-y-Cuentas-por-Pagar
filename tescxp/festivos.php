@@ -26,6 +26,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Content-Type: application/json');
     $respuesta = ['success' => false, 'message' => '', 'errors' => []];
 
+    // ---------- LISTA BLANCA (librería común erpadso/lib, paso 4) ----------
+    // Primero se valida el FORMATO de todo lo que llega y solo después se
+    // convierte con (int)/(float) o se manda a la base. Un campo vacío pasa
+    // aquí: lo obligatorio lo sigue validando cada acción más abajo.
+    // a) Datos que no digita el usuario (ocultos): aviso general.
+    $err_formato = erp_errores_formato([
+        'hid_edit_id' => ['numero', 'err-hid-festivo', 'Festivo no válido.'],
+        'hid_del_id'  => ['numero', 'err-hid-festivo', 'Festivo no válido.'],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['message'] = reset($err_formato);
+        echo json_encode($respuesta);
+        exit;
+    }
+    // b) Campos del formulario: el error sale debajo de cada campo.
+    $err_formato = erp_errores_formato([
+        'txt_nom_festivo'      => ['nombre', 'err-new-nombre', erp_msg_lista_blanca('El nombre del festivo', 'nombre')],
+        'txt_edit_nom_festivo' => ['nombre', 'err-edit-nombre', erp_msg_lista_blanca('El nombre del festivo', 'nombre')],
+    ]);
+    // Fechas (AAAA-MM-DD): la lista blanca no trae tipo fecha.
+    foreach (['txt_fecha' => 'err-new-fecha', 'txt_edit_fecha' => 'err-edit-fecha'] as $campo_fecha => $id_err_fecha) {
+        $v_fecha = $_POST[$campo_fecha] ?? '';
+        if ($v_fecha === '') continue;
+        if (!is_string($v_fecha) || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v_fecha, $p_fecha)
+            || !checkdate((int)$p_fecha[2], (int)$p_fecha[3], (int)$p_fecha[1])) {
+            $err_formato[$id_err_fecha] = 'La fecha no es válida.';
+        }
+    }
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['errors'] = $err_formato;
+        echo json_encode($respuesta);
+        exit;
+    }
+
     try {
         // ---------- NUEVO FESTIVO ----------
         if (isset($_POST['btn_nuevo'])) {
@@ -122,10 +158,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     } catch (Exception $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        $mensaje = limpiar_error_pgsql($e->getMessage());
-        if (empty($mensaje)) {
-            $mensaje = $e->getMessage();
-        }
+        $mensaje = erp_limpiar_error_pg($e);   // librería común: mensaje claro, detalle técnico al log
         $respuesta['message'] = $mensaje;
         echo json_encode($respuesta);
         exit;
@@ -198,7 +231,7 @@ ob_start();
         <div class="filter-row">
             <div class="search-wrapper">
                 <span class="search-icon"><i class="fas fa-search"></i></span>
-                <input type="search" id="festivo-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por nombre o fecha...">
+                <input type="search" id="festivo-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por nombre o fecha..." data-texto="busqueda">
             </div>
             <div class="filter-toggle-group" role="group" aria-label="Periodo" data-para="festivo-filtro-periodo">
                 <button type="button" class="filter-toggle active" data-valor="all" aria-pressed="true">Todos <span class="count" id="fes-cnt-all"></span></button>
@@ -253,7 +286,7 @@ ob_start();
                 </div>
                 <div class="form-field">
                     <label class="form-label">Nombre del festivo <span class="required">*</span></label>
-                    <input type="text" id="new-festivo-nombre" name="txt_nom_festivo" class="form-input" placeholder="Ej: Día de la Independencia" minlength="3" maxlength="50">
+                    <input type="text" id="new-festivo-nombre" name="txt_nom_festivo" class="form-input" placeholder="Ej: Día de la Independencia" minlength="3" maxlength="50" data-texto="nombre" data-error="err-new-nombre">
                     <span class="field-error" id="err-new-nombre"></span>
                 </div>
             </form>
@@ -290,7 +323,7 @@ ob_start();
                 </div>
                 <div class="form-field">
                     <label class="form-label">Nombre del festivo <span class="required">*</span></label>
-                    <input type="text" id="edit-festivo-nombre" name="txt_edit_nom_festivo" class="form-input" minlength="3" maxlength="50">
+                    <input type="text" id="edit-festivo-nombre" name="txt_edit_nom_festivo" class="form-input" minlength="3" maxlength="50" data-texto="nombre" data-error="err-edit-nombre">
                     <span class="field-error" id="err-edit-nombre"></span>
                 </div>
             </form>

@@ -198,3 +198,13 @@
   [data-lista-fija].tcx-pantalla > .ap-tabs .ap-tab { padding-top: 7px; padding-bottom: 7px; font-size: 13px; }
   .tcx-pantalla .filter-date-input { height: 30px; }
 }
+
+/* ============================================================
+   "No tienes acceso a este menú" (acceso_tesoreria.php)
+   Solo el líder de Tesorería entra a Archivo plano, Historial de pagos y
+   Bancos por proveedor; igual que la bandeja de Gestión Humana.
+   ============================================================ */
+[id^="mod-"].tcx-pantalla .sin-acceso { text-align: center; padding: 60px 20px; color: var(--erp-muted); }
+[id^="mod-"].tcx-pantalla .sin-acceso i { font-size: 40px; margin-bottom: 12px; display: block; opacity: .5; }
+[id^="mod-"].tcx-pantalla .sin-acceso p { font-size: 17px; font-weight: 700; margin: 0 0 6px; color: var(--erp-text); }
+[id^="mod-"].tcx-pantalla .sin-acceso span { font-size: 13px; }

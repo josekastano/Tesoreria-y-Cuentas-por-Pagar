@@ -104,6 +104,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     erp_validar_csrf();   // SEC-08: token de la sesión + origen
     $respuesta = ['success' => false, 'message' => '', 'errors' => []];
 
+    // ---------- LISTA BLANCA (librería común erpadso/lib, paso 4) ----------
+    // Primero se valida el FORMATO de todo lo que llega y solo después se
+    // convierte con (int)/(float) o se manda a la base. Un campo vacío pasa
+    // aquí: lo obligatorio lo sigue validando cada acción más abajo.
+    // a) Datos que no digita el usuario (ocultos): aviso general.
+    $err_formato = erp_errores_formato([
+        'hid_id_codigo'      => ['sigla', 'err-hid-codigo', 'Código no válido.'],
+        'hid_id_banco'       => ['sigla', 'err-hid-codigo', 'Código no válido.'],
+        'hid_edit_id_codigo' => ['sigla', 'err-hid-codigo', 'Código no válido.'],
+        'hid_edit_id_banco'  => ['sigla', 'err-hid-codigo', 'Código no válido.'],
+        'hid_des_motivo'     => ['texto', 'err-hid-codigo', 'La descripción del código no es válida.'],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['message'] = reset($err_formato);
+        responder_json($respuesta);
+        exit;
+    }
+    // b) Campos del formulario: el error sale debajo de cada campo.
+    $err_formato = erp_errores_formato([
+        'sel_id_banco'        => ['sigla', 'err-new-banco', 'Seleccione un banco válido.'],
+        'txt_id_codigo'       => ['sigla', 'err-new-codigo', 'El código solo admite letras, números y los signos . - &'],
+        'txt_des_motivo'      => ['texto', 'err-new-descripcion', erp_msg_lista_blanca('La descripción', 'texto')],
+        'txt_edit_des_motivo' => ['texto', 'err-edit-descripcion', erp_msg_lista_blanca('La descripción', 'texto')],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['errors'] = $err_formato;
+        responder_json($respuesta);
+        exit;
+    }
+
     try {
         // ---------- NUEVO CÓDIGO ----------
         if (isset($_POST['btn_nuevo'])) {
@@ -227,12 +259,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         responder_json($respuesta);
 
     } catch (Throwable $e) {
-        $mensaje = limpiar_error_pgsql($e->getMessage());
-        if (empty($mensaje)) {
-            $mensaje = $e->getMessage();
-        }
+        $mensaje = erp_limpiar_error_pg($e);   // librería común: mensaje claro, detalle técnico al log
         // Llave primaria duplicada -> código repetido en el mismo banco
-        if (stripos($mensaje, 'duplicate key') !== false || stripos($mensaje, 'llave duplicada') !== false) {
+        if ($e->getCode() === '23505') {
             $mensaje = 'Ese código ya está registrado para ese banco.';
         }
         $respuesta['message'] = $mensaje;
@@ -321,7 +350,7 @@ ob_start();
         <div class="filter-row">
             <div class="search-wrapper">
                 <span class="search-icon"><i class="fas fa-search"></i></span>
-                <input type="search" id="codigo-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por código, banco o descripción...">
+                <input type="search" id="codigo-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por código, banco o descripción..." data-texto="busqueda">
             </div>
             <select id="codigo-banco-filter" class="filter-select" aria-label="Filtrar por banco">
                 <option value="">Todos los bancos</option>
@@ -384,13 +413,13 @@ ob_start();
                 </div>
                 <div class="form-field">
                     <label class="form-label">Código <span class="required">*</span></label>
-                    <input type="text" id="new-id-codigo" name="txt_id_codigo" class="form-input" placeholder="Ej: R05" maxlength="10">
+                    <input type="text" id="new-id-codigo" name="txt_id_codigo" class="form-input" placeholder="Ej: R05" maxlength="10" data-texto="sigla" data-error="err-new-codigo">
                     <span class="field-error" id="err-new-codigo"></span>
                     <p class="field-hint">Escríbalo exactamente como viene en el archivo de respuesta del banco.</p>
                 </div>
                 <div class="form-field">
                     <label class="form-label">Descripción <span class="required">*</span></label>
-                    <input type="text" id="new-des-motivo" name="txt_des_motivo" class="form-input" placeholder="Ej: Cuenta embargada" minlength="3" maxlength="100">
+                    <input type="text" id="new-des-motivo" name="txt_des_motivo" class="form-input" placeholder="Ej: Cuenta embargada" minlength="3" maxlength="100" data-texto="texto" data-error="err-new-descripcion">
                     <span class="field-error" id="err-new-descripcion"></span>
                 </div>
             </form>
@@ -431,7 +460,7 @@ ob_start();
                 <p class="field-hint form-hint-top">El banco y el código forman la llave y no se pueden modificar.</p>
                 <div class="form-field">
                     <label class="form-label">Descripción <span class="required">*</span></label>
-                    <input type="text" id="edit-des-motivo" name="txt_edit_des_motivo" class="form-input" minlength="3" maxlength="100">
+                    <input type="text" id="edit-des-motivo" name="txt_edit_des_motivo" class="form-input" minlength="3" maxlength="100" data-texto="texto" data-error="err-edit-descripcion">
                     <span class="field-error" id="err-edit-descripcion"></span>
                 </div>
             </form>

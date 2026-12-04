@@ -19,6 +19,11 @@
    Colores: solo variables --erp-* de src/css/erp_base.css.
    ========================================================== */
 
+/* ---- Respaldo (GUIA_MODALES_MODULOS §4.1) ----
+   El estilo del modal lo pone erp_ui.css (componente "modales"). Si por algo esa
+   hoja no se aplica, al menos un modal cerrado no se ve al final de la página. */
+.modal-overlay.hidden, .dp-pop.hidden, .tcx-toast.hidden { display: none; }
+
 /* ---- Cuerpo ----
    Bootstrap también define .modal-body con una variable que solo existe dentro de
    su .modal: fuera de él queda en 0. Aquí se fija el relleno del sistema. */
@@ -362,3 +367,69 @@
 .erp-modal .empty-state p { margin: 0; font-size: 13px; font-weight: 600; color: var(--erp-sub); }
 @media (max-width: 560px) { .erp-modal .detail-grid { grid-template-columns: minmax(0, 1fr); } }
 .erp-modal .detail-value small { display: block; margin-top: 2px; font-size: 11px; font-weight: 500; color: var(--erp-muted); }
+
+/* (cxp-nomina 30-nov) Dentro de los modales, el atributo hidden siempre oculta
+   (aunque la clase del elemento le ponga display: flex / grid / inline-flex). */
+.erp-modal [hidden] { display: none !important; }
+
+/* ==========================================================
+   (01-dic) PAGINADOR DE LAS VENTANAS (común a Tesorería)
+   Lo pintan los JS (htmlPaginadorModal) en un espacio del pie de la
+   ventana: cuotas y empleados (Cuentas por pagar), órdenes de compra,
+   y cuotas / nóminas del nuevo cronograma (Cronograma de pagos).
+   Cada pantalla decide dónde va el espacio (.cxpn-emp-pag-slot).
+   ========================================================== */
+.erp-modal .cxpn-emp-pag {
+    display: flex; align-items: center; flex-wrap: wrap;
+    gap: 8px 14px;
+}
+.erp-modal .cxpn-emp-pag-info {
+    font-size: 11px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase;
+    color: var(--erp-sub); font-variant-numeric: tabular-nums;
+}
+.erp-modal .cxpn-emp-pag-btns { display: flex; align-items: center; gap: 4px; }
+.erp-modal .cxpn-emp-pag-btn {
+    min-width: 32px; height: 32px; padding: 0 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--erp-line); border-radius: 999px;
+    background: var(--erp-surface); color: var(--erp-sub);
+    font-family: inherit; font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+    cursor: pointer; transition: background .15s, border-color .15s, color .15s;
+}
+.erp-modal .cxpn-emp-pag-btn i { font-size: 11px; }
+.erp-modal .cxpn-emp-pag-btn:hover:not(:disabled) { background: var(--erp-subtle); border-color: var(--erp-line-strong); }
+.erp-modal .cxpn-emp-pag-btn.activa {
+    background: var(--erp-soft); border-color: var(--erp-primary); color: var(--erp-primary-strong);
+}
+.erp-modal .cxpn-emp-pag-btn:disabled { opacity: .45; cursor: not-allowed; }
+.erp-modal .cxpn-emp-pag-sep { padding: 0 4px; color: var(--erp-muted); font-weight: 700; }
+@media (max-width: 640px) {
+    .erp-modal .cxpn-emp-pag { justify-content: center; }
+}
+
+/* ============================================================
+   (01-dic) PAGINADOR DE LAS VENTANAS: QUE NADA SE MUEVA
+   (cuotas de la factura, empleados de la nómina y órdenes de compra)
+   - JS siempre pinta 7 espacios cuando hay más de 7 páginas.
+   - Botones y «…» miden exactamente lo mismo (1, 2 o 3 cifras).
+   - El texto «1–4 de 40 cuotas» se apila sobre una copia invisible de su
+     versión más larga («40–40 de 40 cuotas»): su ancho no cambia de página
+     a página, así las flechas y los números no se corren.
+   ============================================================ */
+.erp-modal .cxpn-emp-pag-btn {
+    box-sizing: border-box;
+    width: 34px; min-width: 34px; padding: 0;
+    flex: 0 0 34px;
+}
+.erp-modal .cxpn-emp-pag-sep {
+    box-sizing: border-box;
+    width: 34px; flex: 0 0 34px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+}
+.erp-modal .cxpn-emp-pag-info { display: inline-grid; white-space: nowrap; }
+.erp-modal .cxpn-emp-pag-info > span { grid-area: 1 / 1; }
+.erp-modal .cxpn-emp-pag-info > .pag-medida { visibility: hidden; }
+.erp-modal .cxpn-emp-pag { flex-wrap: nowrap; }
+@media (max-width: 640px) {
+    .erp-modal .cxpn-emp-pag { flex-wrap: wrap; }
+}

@@ -30,7 +30,9 @@ BEGIN
                                 'fun_fecha_generacion_archivo',
                                 'fun_actualizar_saldo_factura',
                                 'fun_actualizar_saldo_proveedor',
-                                'fun_bloquear_nomina_enviada') LOOP
+                                'fun_bloquear_nomina_enviada',
+                                'fun_bitacora_solo_insert',
+                                'fun_usuario_inconsistencia') LOOP
         EXECUTE 'DROP FUNCTION ' || r.fn || ' CASCADE';
     END LOOP;
 END $$;
@@ -204,22 +206,28 @@ EXECUTE FUNCTION fun_generar_cuotas_factura();
 -- 5. tab_enc_cronopagos
 -- =========================================================================
 
--- 5.1 Recalcular total_a_pagar sumando el detalle (tab_det_cronopagos)
---     Se dispara desde el DETALLE, no desde el encabezado, porque el valor
---     depende de filas que viven en otra tabla.
+-- 5.1 Recalcular total_a_pagar sumando el detalle: cuotas de facturas
+--     (tab_det_cronopagos) + nóminas programadas (tab_det_cronopagos_nomina).
+--     Se dispara desde los dos DETALLES, no desde el encabezado, porque el
+--     valor depende de filas que viven en otras tablas.
 CREATE OR REPLACE FUNCTION fun_calcular_total_cronograma() RETURNS TRIGGER AS
 $BODY$
 DECLARE
     wwid_cronograma tab_enc_cronopagos.id_cronograma%TYPE;
 BEGIN
-    wwid_cronograma := COALESCE(NEW.id_cronograma, OLD.id_cronograma);
+    IF TG_OP = 'DELETE' THEN
+        wwid_cronograma := OLD.id_cronograma;
+    ELSE
+        wwid_cronograma := NEW.id_cronograma;
+    END IF;
 
     UPDATE tab_enc_cronopagos
-    SET total_a_pagar = (
-        SELECT COALESCE(SUM(val_a_pagar), 0)
-        FROM tab_det_cronopagos
-        WHERE id_cronograma = wwid_cronograma
-    )
+    SET total_a_pagar = (SELECT COALESCE(SUM(val_a_pagar), 0)
+                           FROM tab_det_cronopagos
+                          WHERE id_cronograma = wwid_cronograma)
+                      + (SELECT COALESCE(SUM(val_a_pagar), 0)
+                           FROM tab_det_cronopagos_nomina
+                          WHERE id_cronograma = wwid_cronograma)
     WHERE id_cronograma = wwid_cronograma;
 
     RETURN NULL; -- trigger AFTER, el valor de retorno se ignora
@@ -229,6 +237,11 @@ LANGUAGE PLPGSQL;
 
 DROP TRIGGER IF EXISTS trg_calcular_total_cronograma ON tab_det_cronopagos;
 CREATE TRIGGER trg_calcular_total_cronograma AFTER INSERT OR UPDATE OR DELETE ON tab_det_cronopagos
+FOR EACH ROW EXECUTE FUNCTION fun_calcular_total_cronograma();
+
+-- (cxp-nomina 30-nov) Las nóminas programadas también suman al total
+DROP TRIGGER IF EXISTS trg_calcular_total_cronograma_nomina ON tab_det_cronopagos_nomina;
+CREATE TRIGGER trg_calcular_total_cronograma_nomina AFTER INSERT OR UPDATE OR DELETE ON tab_det_cronopagos_nomina
 FOR EACH ROW EXECUTE FUNCTION fun_calcular_total_cronograma();
 
 
@@ -465,12 +478,13 @@ EXECUTE FUNCTION fun_actualizar_saldo_proveedor();
 --------------------------------------------------------------------------------------------------------------------------------------
 -- 11. tab_nomina (integración con Nómina): NÓMINA ENVIADA O PAGADA NO SE PUEDE CAMBIAR
 --------------------------------------------------------------------------------------------------------------------------------------
--- Si Nómina vuelve a liquidar después de enviar, el archivo plano ya tiene
--- el valor viejo. Mientras esté enviada (1) o pagada (2) no se puede cambiar
--- el valor ni borrar el registro; si alguna vez fue al banco (1, 2 o 3) no se
--- puede eliminar (la línea del archivo plano apunta a él). Si hay que
--- corregir algo, Tesorería devuelve el archivo (Archivo Plano → Devolver a
--- Nómina) y Nómina vuelve a liquidar.
+-- Si Nómina vuelve a liquidar después de enviar, la cuenta por pagar de
+-- nómina ya tiene el valor viejo. Mientras esté enviada (1) o pagada (2) no se
+-- puede cambiar el valor ni borrar el registro; si alguna vez fue a Tesorería
+-- (1, 2 o 3) no se puede eliminar (la cuenta por pagar y el archivo plano
+-- apuntan a él). Si hay que corregir algo, Tesorería devuelve la cuenta por
+-- pagar (Cuentas por pagar → Nómina → Devolver a Gestión Humana) y Nómina
+-- vuelve a liquidar.
 -- ind_cerrado e ind_pagado SÍ se pueden cambiar: los maneja Nómina
 -- (fun_marcar_nomina_pagada).
 CREATE OR REPLACE FUNCTION fun_bloquear_nomina_enviada() RETURNS TRIGGER AS
@@ -513,3 +527,43 @@ LANGUAGE PLPGSQL;
 DROP TRIGGER IF EXISTS trg_bloquear_nomina_enviada ON tab_nomina;
 CREATE TRIGGER trg_bloquear_nomina_enviada BEFORE UPDATE OR DELETE ON tab_nomina
 FOR EACH ROW EXECUTE FUNCTION fun_bloquear_nomina_enviada();
+
+
+-- =========================================================================
+-- SEGURIDAD DE PAGOS: bitácora de descargas e inconsistencias
+-- =========================================================================
+
+-- La bitácora de descargas y las inconsistencias de la respuesta del banco
+-- no se pueden modificar ni borrar: solo se les agregan filas.
+CREATE OR REPLACE FUNCTION fun_bitacora_solo_insert() RETURNS TRIGGER AS
+$BODY$
+BEGIN
+    RAISE EXCEPTION 'Los registros de % no se pueden modificar ni borrar.', TG_TABLE_NAME;
+END;
+$BODY$
+LANGUAGE PLPGSQL;
+
+DROP TRIGGER IF EXISTS trg_descargas_solo_insert ON tab_descargas_archivo_plano;
+CREATE TRIGGER trg_descargas_solo_insert BEFORE UPDATE OR DELETE ON tab_descargas_archivo_plano
+FOR EACH ROW EXECUTE FUNCTION fun_bitacora_solo_insert();
+
+DROP TRIGGER IF EXISTS trg_inconsistencias_solo_insert ON tab_inconsistencias_respuesta;
+CREATE TRIGGER trg_inconsistencias_solo_insert BEFORE UPDATE OR DELETE ON tab_inconsistencias_respuesta
+FOR EACH ROW EXECUTE FUNCTION fun_bitacora_solo_insert();
+
+
+-- El usuario y la fecha de una inconsistencia los pone siempre la base de
+-- datos (no se pueden enviar otros desde PHP)
+CREATE OR REPLACE FUNCTION fun_usuario_inconsistencia() RETURNS TRIGGER AS
+$BODY$
+BEGIN
+    NEW.id_usuario   := fun_usuario_erp();
+    NEW.fec_registro := CURRENT_TIMESTAMP;
+    RETURN NEW;
+END;
+$BODY$
+LANGUAGE PLPGSQL;
+
+DROP TRIGGER IF EXISTS trg_usuario_inconsistencia ON tab_inconsistencias_respuesta;
+CREATE TRIGGER trg_usuario_inconsistencia BEFORE INSERT ON tab_inconsistencias_respuesta
+FOR EACH ROW EXECUTE FUNCTION fun_usuario_inconsistencia();

@@ -19,6 +19,20 @@ if (!defined('INCLUDE_MENU_PRINCIPAL')) {
 require_once('prepare_tescxp.php');
 
 // ============================================================
+// SEGURIDAD: solo el líder del área de Tesorería entra a este menú
+// ============================================================
+// Así nadie más puede crear ni cambiar la cuenta a la que se le paga a un
+// proveedor. La regla está en acceso_tesoreria.php (la misma de Archivo plano
+// e Historial de pagos).
+require_once(__DIR__ . '/acceso_tesoreria.php');
+if (!tescxp_exigir_lider_tesoreria($es_lider_tesoreria ?? null, 'mod-bancoxprov',
+        'Bancos por proveedor',
+        'Cuentas bancarias registradas para el pago de facturas a proveedores',
+        'Solo el líder del área de Tesorería puede registrar o cambiar las cuentas bancarias de los proveedores.')) {
+    return;
+}
+
+// ============================================================
 // CARGAR SELECTS (siempre se cargan para la vista inicial)
 // ============================================================
 $list_bancos->execute();
@@ -34,6 +48,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
  erp_validar_csrf();   // SEC-08: token de la sesión + origen
     header('Content-Type: application/json');
     $respuesta = ['success' => false, 'message' => '', 'errors' => []];
+
+    // ---------- LISTA BLANCA (librería común erpadso/lib, paso 4) ----------
+    // Primero se valida el FORMATO de todo lo que llega y solo después se
+    // convierte con (int)/(float) o se manda a la base. Un campo vacío pasa
+    // aquí: lo obligatorio lo sigue validando cada acción más abajo.
+    // a) Datos que no digita el usuario (ocultos): aviso general.
+    $err_formato = erp_errores_formato([
+        'hid_edit_id_proveedor'  => ['numero', 'err-hid-cuenta', 'Cuenta no válida.'],
+        'hid_edit_cta_proveedor' => ['numero', 'err-hid-cuenta', 'Cuenta no válida.'],
+        'hid_del_id_proveedor'   => ['numero', 'err-hid-cuenta', 'Cuenta no válida.'],
+        'hid_del_cta_proveedor'  => ['numero', 'err-hid-cuenta', 'Cuenta no válida.'],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['message'] = reset($err_formato);
+        echo json_encode($respuesta);
+        exit;
+    }
+    // b) Campos del formulario: el error sale debajo de cada campo.
+    $err_formato = erp_errores_formato([
+        'sel_id_proveedor'  => ['numero', 'err-new-proveedor', 'Seleccione un proveedor válido.'],
+        'sel_id_banco'      => ['sigla', 'err-new-banco', 'Seleccione un banco válido.'],
+        'sel_edit_id_banco' => ['sigla', 'err-edit-banco', 'Seleccione un banco válido.'],
+        'txt_cta_proveedor' => ['numero', 'err-new-cta', 'El número de cuenta solo admite números.'],
+        'txt_banco_id'      => ['sigla', 'err-banco-id', 'El código solo admite letras, números y los signos . - &'],
+        'txt_banco_nombre'  => ['nombre', 'err-banco-nombre', erp_msg_lista_blanca('El nombre del banco', 'nombre')],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['errors'] = $err_formato;
+        echo json_encode($respuesta);
+        exit;
+    }
 
     try {
         // ---------- NUEVO BANCO RÁPIDO (modal dentro de "Nueva Cuenta") ----------
@@ -171,16 +218,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
 
     } catch (Exception $e) {
-        $mensaje = limpiar_error_pgsql($e->getMessage());
-        if (empty($mensaje)) {
-            $mensaje = $e->getMessage();
-        }
+        $mensaje = erp_limpiar_error_pg($e);   // librería común: mensaje claro, detalle técnico al log
 
         // Banco rápido con código repetido: se muestra debajo del campo Código
         if (isset($_POST['btn_nuevo_banco']) &&
             (stripos($mensaje, 'ya existe') !== false ||
-             stripos($mensaje, 'duplicate key') !== false ||
-             stripos($mensaje, 'llave duplicada') !== false)) {
+             $e->getCode() === '23505')) {
             $respuesta['errors'] = ['err-banco-id' => 'Ya existe un banco registrado con ese código.'];
             echo json_encode($respuesta);
             exit;
@@ -265,7 +308,7 @@ ob_start();
         <div class="filter-row">
             <div class="search-wrapper">
                 <span class="search-icon"><i class="fas fa-search"></i></span>
-                <input type="search" id="cuenta-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por proveedor, cuenta o banco...">
+                <input type="search" id="cuenta-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por proveedor, cuenta o banco..." data-texto="busqueda">
             </div>
             <select id="cuenta-banco-filter" class="filter-select" aria-label="Filtrar por banco">
                 <option value="">Todos los bancos</option>
@@ -347,7 +390,7 @@ ob_start();
                 </div>
                 <div class="form-field">
                     <label class="form-label">Número de Cuenta <span class="required">*</span></label>
-                    <input type="text" id="new-cta-proveedor" name="txt_cta_proveedor" class="form-input" placeholder="Ej: 1234567890" minlength="10" maxlength="16">
+                    <input type="text" id="new-cta-proveedor" name="txt_cta_proveedor" class="form-input" placeholder="Ej: 1234567890" minlength="10" maxlength="16" data-texto="numero" data-error="err-new-cta" inputmode="numeric">
                     <span class="field-error" id="err-new-cta"></span>
                 </div>
                 <div class="form-field">
@@ -381,12 +424,12 @@ ob_start();
                 <input type="hidden" name="btn_nuevo_banco" value="1">
                 <div class="form-field">
                     <label class="form-label" for="banco-rapido-id">Código del Banco <span class="required">*</span></label>
-                    <input type="text" id="banco-rapido-id" name="txt_banco_id" class="form-input" placeholder="Ej: 0001234" minlength="6" maxlength="10">
+                    <input type="text" id="banco-rapido-id" name="txt_banco_id" class="form-input" placeholder="Ej: 0001234" minlength="6" maxlength="10" data-texto="sigla" data-error="err-banco-id">
                     <span class="field-error" id="err-banco-id"></span>
                 </div>
                 <div class="form-field">
                     <label class="form-label" for="banco-rapido-nombre">Nombre del Banco <span class="required">*</span></label>
-                    <input type="text" id="banco-rapido-nombre" name="txt_banco_nombre" class="form-input" placeholder="Ej: Bancolombia" minlength="4" maxlength="50">
+                    <input type="text" id="banco-rapido-nombre" name="txt_banco_nombre" class="form-input" placeholder="Ej: Bancolombia" minlength="4" maxlength="50" data-texto="nombre" data-error="err-banco-nombre">
                     <span class="field-error" id="err-banco-nombre"></span>
                     <p class="field-hint">El banco se crea en estado Activo y queda seleccionado en la cuenta.</p>
                 </div>

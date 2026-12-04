@@ -13,8 +13,8 @@
 
 /* ---- Ventanas: anchos ---- */
 #modal-day .modal-box       { max-width: 480px; }
-#modal-new-crono .modal-box { max-width: 600px; }
-#modal-detail .modal-box    { max-width: 560px; }
+/* #modal-new-crono: tamaño en «(01-dic) NUEVO CRONOGRAMA» (al final del archivo) */
+/* #modal-detail: tamaño en «(01-dic) DETALLE DE CRONOGRAMA» (al final del archivo) */
 
 /* ---- Lista: estado con resumen de pagos debajo ---- */
 #mod-cronograma .crono-estado { display: flex; flex-direction: column; align-items: flex-start; }
@@ -734,16 +734,30 @@
 
 .erp-modal .crono-cerrado-aviso i { color: var(--erp-faint); margin-top: 3px; flex-shrink: 0; }
 
-/* Resumen bajo el badge de estado en la tabla */
-#mod-cronograma .crono-resumen-pago {
-    display: block;
-    margin-top: 5px;
-    font-size: 10.5px; font-weight: 600;
-    color: var(--erp-muted);
-    white-space: nowrap;
-}
+/* ---- Columnas de la lista ---- */
+/* Fecha: "Hoy", "En 3 días", "Vencido hace 2 días" (solo pendientes) */
+#mod-cronograma .crono-cuando { font-weight: 600; }
+#mod-cronograma .crono-cuando.hoy     { color: var(--erp-warning-ink); }
+#mod-cronograma .crono-cuando.vencido { color: var(--erp-danger-ink); }
 
-#mod-cronograma .crono-resumen-pago b { color: var(--erp-danger-ink); font-weight: 700; }
+/* Archivo plano: estado en color, o "Sin archivo" */
+#mod-cronograma .crono-arch-estado { font-weight: 600; }
+#mod-cronograma .crono-arch-estado.ok   { color: var(--erp-success-ink); }
+#mod-cronograma .crono-arch-estado.warn { color: var(--erp-warning-ink); }
+#mod-cronograma .crono-sin-archivo {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    border: 1px dashed var(--erp-line-strong); color: var(--erp-muted); font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+#mod-cronograma .crono-sin-archivo i { font-size: 11px; }
+
+/* Avance del pago: barra (verde pagadas, rojo rechazadas, gris sin respuesta) */
+#mod-cronograma .crono-avance { display: flex; flex-direction: column; gap: 5px; min-width: 130px; max-width: 190px; }
+#mod-cronograma .crono-barra { display: flex; height: 7px; overflow: hidden; border-radius: 999px; background: var(--erp-subtle-2); }
+#mod-cronograma .crono-barra span { height: 100%; transition: width .3s; }
+#mod-cronograma .crono-barra .ok  { background: var(--erp-success-strong); }
+#mod-cronograma .crono-barra .bad { background: var(--erp-danger-strong); }
+#mod-cronograma .crono-avance-txt { font-size: 11.5px; font-weight: 600; color: var(--erp-muted); white-space: nowrap; }
+#mod-cronograma .crono-avance-txt b { color: var(--erp-danger-ink); font-weight: 700; }
 
 /* ---- Tamaños ---- */
 @media (max-width: 768px) {
@@ -755,4 +769,359 @@
     #mod-cronograma .cal-main { padding: 16px; }
     #mod-cronograma .cal-months { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
     #mod-cronograma .cal-day { height: 36px; }
+}
+
+/* ============================================================
+   (cxp-nomina 30-nov) NÓMINAS EN EL CRONOGRAMA
+   ============================================================ */
+/* Lista de nóminas del modal "Nuevo cronograma": más baja que la de cuotas */
+/* (01-dic) Las dos listas (cuotas y nóminas) miden lo mismo: ver «NUEVO CRONOGRAMA» al final */
+
+/* Detalle: «Agregar nómina» va en la barra de la pestaña Nóminas (ver «DETALLE DE CRONOGRAMA» al final) */
+
+/* ============================================================
+   (01-dic) NUEVO CRONOGRAMA: PESTAÑAS, FILTROS Y PAGINACIÓN
+   Ventana de tamaño fijo (960px, como las de Cuentas por pagar) y sin
+   barra de desplazamiento: cuotas y nóminas en pestañas, cada lista con
+   búsqueda, filtros rápidos y 5 filas por página (filas de alto fijo y
+   filas vacías al final). El paginador va en el pie.
+   ============================================================ */
+#modal-new-crono .modal-box {
+    width: min(960px, calc(100vw - 32px));
+    max-width: min(960px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+}
+#modal-new-crono .modal-header,
+#modal-new-crono .modal-footer { flex-shrink: 0; }
+#modal-new-crono .modal-body {
+    flex: 1 1 auto; min-height: 0;
+    overflow-y: auto;              /* respaldo solo para pantallas muy bajas */
+    overscroll-behavior: contain;
+    padding-top: 16px; padding-bottom: 14px;
+}
+#modal-new-crono .form-grid { margin-bottom: 4px; }
+#modal-new-crono .form-field { margin-bottom: 10px; }
+
+/* Pestañas + total seleccionado (a la derecha) */
+#modal-new-crono .picker-tabs {
+    display: flex; align-items: flex-end; gap: 4px;
+    border-bottom: 1px solid var(--erp-line);
+    margin-bottom: 12px;
+}
+#modal-new-crono .picker-tab {
+    font: inherit; margin: 0 0 -1px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 9px 14px;
+    background: none; border: 0; border-bottom: 2px solid transparent;
+    font-size: 13px; font-weight: 600; color: var(--erp-muted);
+    transition: color .15s, border-color .15s;
+}
+#modal-new-crono .picker-tab:hover { color: var(--erp-text); }
+#modal-new-crono .picker-tab.activa { color: var(--erp-primary); border-bottom-color: var(--erp-primary); }
+#modal-new-crono .picker-tab i { font-size: 12px; }
+#modal-new-crono .picker-tab-cnt {
+    padding: 1px 8px; border-radius: 999px;
+    background: var(--erp-subtle-2); color: var(--erp-muted);
+    font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+#modal-new-crono .picker-tab.activa .picker-tab-cnt { background: var(--erp-soft); color: var(--erp-primary); }
+#modal-new-crono .cuota-picker-total {
+    margin: 0 0 6px auto; padding: 0; background: none; border: 0;
+    display: inline-flex; align-items: baseline; gap: 8px;
+}
+#modal-new-crono .cuota-picker-total strong { font-size: 17px; font-variant-numeric: tabular-nums; }
+#modal-new-crono #err-new-cuotas.visible { margin: -6px 0 8px; }
+
+/* Búsqueda + filtros rápidos */
+#modal-new-crono .picker-filtros { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+#modal-new-crono .picker-buscar { position: relative; flex: 1 1 260px; min-width: 0; }
+#modal-new-crono .picker-buscar i {
+    position: absolute; left: 13px; top: 50%; transform: translateY(-50%);
+    font-size: 12px; color: var(--erp-muted); pointer-events: none;
+}
+#modal-new-crono .picker-buscar-input {
+    width: 100%; height: 36px; box-sizing: border-box;
+    padding: 0 14px 0 34px;
+    border: 1.5px solid var(--erp-line); border-radius: 999px;
+    font: inherit; font-size: 13px; color: var(--erp-text); background: var(--erp-surface);
+}
+#modal-new-crono .picker-buscar-input:focus { outline: none; border-color: var(--erp-primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--erp-primary) 12%, transparent); }
+#modal-new-crono .picker-chips { display: flex; gap: 6px; flex-shrink: 0; }
+#modal-new-crono .picker-chip {
+    font: inherit; cursor: pointer; white-space: nowrap;
+    padding: 6px 12px; border-radius: 999px;
+    border: 1px solid var(--erp-line); background: var(--erp-surface);
+    font-size: 12px; font-weight: 600; color: var(--erp-sub);
+    transition: background .15s, border-color .15s, color .15s;
+}
+#modal-new-crono .picker-chip:hover:not(:disabled) { background: var(--erp-subtle); border-color: var(--erp-line-strong); }
+#modal-new-crono .picker-chip.activa { background: var(--erp-soft); border-color: var(--erp-primary); color: var(--erp-primary-strong); font-weight: 700; }
+#modal-new-crono .picker-chip:disabled { opacity: .5; cursor: not-allowed; }
+#modal-new-crono .picker-chip span {
+    display: inline-block; min-width: 18px; margin-left: 4px; padding: 0 5px; border-radius: 999px;
+    background: var(--erp-subtle-2); font-size: 10.5px; font-weight: 800; text-align: center;
+}
+#modal-new-crono .picker-chip.chip-vence.hay { color: var(--erp-danger-ink); border-color: color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface)); }
+#modal-new-crono .picker-chip.chip-vence.hay span { background: var(--erp-danger-bg); color: var(--erp-danger-ink); }
+#modal-new-crono .picker-chip.chip-vence.hay.activa { background: var(--erp-danger-bg); border-color: var(--erp-danger); }
+
+/* Lista: encabezado + 5 filas de 52px, separadas por líneas */
+#modal-new-crono .cuota-picker-list {
+    box-sizing: border-box;
+    height: calc(30px + 5 * 52px + 2px);
+    max-height: none;
+    overflow: hidden; overflow: clip;
+    padding: 0;
+    border-radius: 14px;
+}
+#modal-new-crono .cuota-picker-row {
+    box-sizing: border-box; height: 52px;
+    padding: 0 16px; border-radius: 0;
+    border-bottom: 1px solid var(--erp-line);
+}
+#modal-new-crono .cuota-picker-row:last-child { border-bottom: 0; }
+#modal-new-crono .cuota-picker-row[hidden] { display: none; }
+#modal-new-crono .cuota-picker-row:has(input:checked) { background: var(--erp-soft); box-shadow: inset 4px 0 0 var(--erp-primary); }
+#modal-new-crono .cuota-picker-row.vence-antes:has(input:checked) { background: var(--erp-danger-bg); box-shadow: inset 4px 0 0 var(--erp-danger); }
+#modal-new-crono .cuota-picker-cab {
+    height: 30px; cursor: default; background: var(--erp-subtle);
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+#modal-new-crono .cuota-picker-cab:hover { background: var(--erp-subtle); }
+#modal-new-crono .cuota-picker-cab .der { text-align: right; }
+#modal-new-crono .picker-relleno { cursor: default; }
+#modal-new-crono .picker-relleno:hover { background: none; }
+#modal-new-crono .picker-vacio {
+    margin: 0; height: calc(5 * 52px);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 12.5px; color: var(--erp-muted);
+}
+#modal-new-crono .cuota-picker-list > .tcx-lista-msg {
+    height: 100%; display: flex; align-items: center; justify-content: center; text-align: center; padding: 0 24px;
+}
+#modal-new-crono .cuota-picker-prov { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#modal-new-crono .cuota-picker-sub { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; }
+#modal-new-crono .cuota-picker-motivo { margin-top: 0; padding: 1px 8px; font-size: 9.5px; }
+#modal-new-crono .tag-reintento { margin-left: 0; }
+
+/* Pie: paginador a la izquierda, botones juntos a la derecha */
+#modal-new-crono .modal-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+#modal-new-crono .cxpn-emp-pag-slot { margin-right: auto; min-width: 0; }
+#modal-new-crono .cxpn-emp-pag-slot:empty { display: none; }
+#modal-new-crono .picker-footer-btns { display: flex; align-items: center; gap: 10px; flex-shrink: 0; margin-left: auto; }
+#modal-new-crono .picker-footer-btns .btn { white-space: nowrap; }
+
+/* ============================================================
+   (01-dic) CONFIRMAR CUOTAS QUE VENCEN ANTES: 4 POR PÁGINA, ALTO FIJO
+   ============================================================ */
+#modal-confirm-vencidas .modal-box.confirm-vencidas-box { width: min(520px, calc(100vw - 32px)); max-width: min(520px, calc(100vw - 32px)); }
+/* Recuadro: 4 filas + fila de total (como el pie de una tabla) */
+#modal-confirm-vencidas .cv-tabla {
+    border: 1px solid color-mix(in srgb, var(--erp-danger) 30%, var(--erp-surface));
+    border-radius: 14px;
+    overflow: hidden;
+    margin-bottom: 10px;
+    text-align: left;
+}
+#modal-confirm-vencidas .confirm-vencidas-list {
+    box-sizing: border-box;
+    height: calc(4 * 50px);
+    max-height: none; overflow: hidden;
+    padding: 0; margin: 0;
+    border: 0; border-radius: 0;
+    background: var(--erp-surface);
+}
+#modal-confirm-vencidas .confirm-vencidas-list li {
+    box-sizing: border-box; height: 50px; border-radius: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--erp-danger) 15%, var(--erp-surface));
+}
+#modal-confirm-vencidas .confirm-vencidas-list li + li { border-top: 0; }
+#modal-confirm-vencidas .confirm-vencidas-list li:last-child { border-bottom: 0; }
+#modal-confirm-vencidas .confirm-vencidas-list li:not(.cv-vacia) { background: color-mix(in srgb, var(--erp-danger-bg) 55%, var(--erp-surface)); }
+#modal-confirm-vencidas .cv-total {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 12px;
+    background: var(--erp-danger-bg);
+    border-top: 1px solid color-mix(in srgb, var(--erp-danger) 30%, var(--erp-surface));
+}
+#modal-confirm-vencidas .cv-total span {
+    font-size: 11px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--erp-danger-ink);
+}
+#modal-confirm-vencidas .cv-total strong {
+    font-size: 15px; font-weight: 800; color: var(--erp-danger-ink); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+/* Paginador debajo del recuadro, centrado (solo si hay más de 4 cuotas) */
+#modal-confirm-vencidas .confirm-vencidas-pie {
+    display: flex; justify-content: center;
+    height: 34px; margin-bottom: 12px;
+}
+#modal-confirm-vencidas .cxpn-emp-pag-info { display: none; }   /* el texto «1–4 de N» ya lo dice el párrafo de arriba */
+
+@media (max-width: 760px) {
+    #modal-new-crono .picker-filtros { flex-wrap: wrap; }
+    #modal-new-crono .picker-buscar { flex-basis: 100%; }
+    #modal-new-crono .picker-chips { flex-wrap: wrap; flex: 1 1 100%; min-width: 0; flex-shrink: 1; }
+    #modal-new-crono .picker-tabs { flex-wrap: wrap; }
+    #modal-new-crono .picker-tab { padding: 8px 10px; }
+    #modal-new-crono .picker-tab i,
+    #modal-new-crono .picker-tab-largo { display: none; }   /* «Cuotas» y «Nóminas» caben en una línea */
+    #modal-new-crono .form-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    #modal-new-crono .cuota-picker-total { margin: 4px 0 6px; flex-basis: 100%; justify-content: space-between; }
+    #modal-new-crono .cuota-picker-list { height: auto; min-height: 200px; }
+    #modal-new-crono .cuota-picker-row { height: auto; min-height: 52px; padding: 8px 12px; }
+    #modal-new-crono .picker-relleno { display: none; }
+    #modal-new-crono .cuota-picker-sub { flex-wrap: wrap; white-space: normal; }
+    #modal-new-crono .cxpn-emp-pag-slot { flex-basis: 100%; margin-right: 0; }
+}
+
+/* ============================================================
+   (01-dic) DETALLE DE CRONOGRAMA
+   Tamaño fijo (960px, como los detalles de Cuentas por pagar) y sin
+   barra de desplazamiento: aviso de una línea, 4 datos, pestañas Cuotas /
+   Nóminas, una barra de alto fijo (resumen de estados o «Agregar nómina»)
+   y la lista con 4 filas por página; el paginador va en el pie.
+   ============================================================ */
+#modal-detail .modal-box {
+    width: min(960px, calc(100vw - 32px));
+    max-width: min(960px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+}
+#modal-detail .modal-header,
+#modal-detail .modal-footer { flex-shrink: 0; }
+#modal-detail .modal-header { padding-top: 16px; padding-bottom: 14px; }
+#modal-detail .modal-body {
+    flex: 1 1 auto; min-height: 0;
+    overflow-y: auto;              /* respaldo solo para pantallas muy bajas */
+    overscroll-behavior: contain;
+    padding-top: 14px; padding-bottom: 14px;
+}
+
+/* Aviso: una línea */
+#modal-detail .cd-aviso {
+    box-sizing: border-box; height: 32px; margin: 0 0 10px; padding: 0 12px;
+    display: flex; align-items: center; gap: 8px;
+    border-radius: 8px; white-space: nowrap; overflow: hidden;
+    font-size: 12px; color: var(--erp-sub);
+    background: var(--erp-soft);
+    border: 1px solid color-mix(in srgb, var(--erp-primary) 30%, var(--erp-surface));
+}
+#modal-detail .cd-aviso i { color: var(--erp-primary); font-size: 13px; flex-shrink: 0; }
+#modal-detail .cd-aviso span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#modal-detail .cd-aviso.cerrado { background: var(--erp-subtle); border-color: var(--erp-line); }
+#modal-detail .cd-aviso.cerrado i { color: var(--erp-muted); }
+
+/* Datos: 4 tarjetas de alto fijo */
+#modal-detail .cd-datos { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+#modal-detail .cd-datos .detail-item { box-sizing: border-box; height: 52px; padding: 7px 12px; gap: 1px; }
+#modal-detail .cd-datos .detail-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; font-weight: 700; color: var(--erp-strong); }
+/* En la misma línea del valor (tcx_modales.css lo pone debajo, en bloque) */
+#modal-detail .cd-datos .detail-value small { display: inline; margin: 0 0 0 4px; font-size: 11.5px; font-weight: 600; color: var(--erp-muted); }
+#modal-detail .cd-total { color: var(--erp-primary) !important; }
+
+/* Pestañas */
+#modal-detail .cd-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--erp-line); margin-bottom: 10px; }
+#modal-detail .cd-tab {
+    font: inherit; margin: 0 0 -1px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 8px 14px;
+    background: none; border: 0; border-bottom: 2px solid transparent;
+    font-size: 13px; font-weight: 600; color: var(--erp-muted);
+    transition: color .15s, border-color .15s;
+}
+#modal-detail .cd-tab:hover { color: var(--erp-text); }
+#modal-detail .cd-tab.activa { color: var(--erp-primary); border-bottom-color: var(--erp-primary); }
+#modal-detail .cd-tab i { font-size: 12px; }
+#modal-detail .cd-tab-cnt {
+    min-width: 20px; padding: 1px 7px; border-radius: 999px; text-align: center;
+    background: var(--erp-subtle-2); color: var(--erp-muted);
+    font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+#modal-detail .cd-tab.activa .cd-tab-cnt { background: var(--erp-soft); color: var(--erp-primary); }
+
+/* Barra de la pestaña: resumen de estados o «Agregar nómina» (alto fijo) */
+#modal-detail .cd-barra { height: 36px; margin-bottom: 8px; display: flex; align-items: center; }
+#modal-detail .cd-resumen { display: flex; flex-wrap: nowrap; gap: 6px; overflow: hidden; }
+#modal-detail .cd-resumen[hidden] { display: none; }
+#modal-detail .crono-agregar-nomina {
+    flex: 1 1 auto; min-width: 0;
+    display: flex; align-items: center; gap: 10px;
+    margin: 0; padding: 0; border: 0; background: none;
+}
+#modal-detail .crono-agregar-nomina[hidden] { display: none; }
+#modal-detail .crono-agregar-nomina .form-label { margin: 0; white-space: nowrap; }
+#modal-detail .crono-agregar-nomina select { flex: 1 1 auto; min-width: 0; height: 36px; padding-top: 6px; padding-bottom: 6px; font-size: 13px; }
+#modal-detail .crono-agregar-nomina .btn { flex-shrink: 0; height: 36px; padding-top: 0; padding-bottom: 0; white-space: nowrap; }
+
+/* Lista: encabezado + 4 filas de 50px separadas por líneas */
+#modal-detail .cd-lista {
+    box-sizing: border-box;
+    height: calc(28px + 4 * 50px + 2px);
+    border: 1px solid var(--erp-line); border-radius: 14px;
+    overflow: hidden; overflow: clip;
+}
+#modal-detail .cd-lista > .empty-state,
+#modal-detail .cd-lista > .tcx-lista-msg {
+    box-sizing: border-box; height: 100%; margin: 0; padding: 0 24px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center;
+}
+#modal-detail .cd-lista > .empty-state i { font-size: 22px; color: var(--erp-line-strong); }
+#modal-detail .cd-lista > .empty-state p { margin: 0; font-size: 12px; color: var(--erp-muted); }
+#modal-detail .cd-fila {
+    box-sizing: border-box; height: 50px;
+    display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, .8fr) minmax(0, 1.4fr) minmax(110px, auto) 32px;
+    align-items: center; gap: 14px;
+    padding: 0 12px 0 16px;
+    border-bottom: 1px solid var(--erp-line);
+}
+#modal-detail .cd-fila:last-child { border-bottom: 0; }
+#modal-detail .cd-fila.rechazada { background: color-mix(in srgb, var(--erp-danger-bg) 60%, var(--erp-surface)); box-shadow: inset 4px 0 0 var(--erp-danger-strong); }
+#modal-detail .cd-cab {
+    height: 28px; background: var(--erp-subtle);
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+#modal-detail .cd-cab .der { text-align: right; }
+#modal-detail .cd-fila > span { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+#modal-detail .cd-fila b {
+    max-width: 100%; font-size: 12.5px; font-weight: 700; color: var(--erp-text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+#modal-detail .cd-fila > span:first-child b { font-size: 13px; color: var(--erp-strong); }
+#modal-detail .cd-fila small {
+    max-width: 100%; font-size: 11.5px; color: var(--erp-muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+#modal-detail .cd-fila small.rechazo { color: var(--erp-danger-ink); font-weight: 600; }
+#modal-detail .cd-fila .cuota-estado { padding: 2px 9px; font-size: 10px; }
+#modal-detail .cd-valor {
+    align-items: flex-end !important; font-size: 14px; font-weight: 800; color: var(--erp-strong);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+
+/* Pie: paginador a la izquierda, Cerrar a la derecha */
+#modal-detail .modal-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; padding-top: 12px; padding-bottom: 12px; }
+#modal-detail .cxpn-emp-pag-slot { margin-right: auto; min-width: 0; }
+#modal-detail .cxpn-emp-pag-slot:empty { display: none; }
+
+@media (max-width: 760px) {
+    #modal-detail .cd-aviso { height: auto; padding: 8px 12px; white-space: normal; align-items: flex-start; }
+    #modal-detail .cd-datos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #modal-detail .cd-barra { height: auto; min-height: 36px; }
+    #modal-detail .crono-agregar-nomina { flex-wrap: wrap; }
+    #modal-detail .crono-agregar-nomina select { flex-basis: 100%; }
+    #modal-detail .cd-resumen { flex-wrap: wrap; }
+    #modal-detail .cd-lista { height: auto; min-height: 180px; }
+    #modal-detail .cd-cab, #modal-detail .cd-vacia { display: none; }
+    #modal-detail .cd-fila { height: auto; grid-template-columns: minmax(0, 1fr) auto 32px; gap: 4px 10px; padding: 10px 12px; }
+    #modal-detail .cd-fila > span:nth-child(1) { grid-column: 1; grid-row: 1; }
+    #modal-detail .cd-fila > .cd-valor        { grid-column: 2; grid-row: 1; }
+    #modal-detail .cd-fila > :last-child      { grid-column: 3; grid-row: 1; }
+    #modal-detail .cd-fila > span:nth-child(2),
+    #modal-detail .cd-fila > span:nth-child(3) { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+    #modal-detail .cxpn-emp-pag-slot { flex-basis: 100%; margin-right: 0; }
 }

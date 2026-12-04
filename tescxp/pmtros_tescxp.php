@@ -45,6 +45,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Content-Type: application/json');
     $respuesta = ['success' => false, 'message' => '', 'errors' => []];
 
+    // ---------- LISTA BLANCA (librería común erpadso/lib, paso 4) ----------
+    // Primero se valida el FORMATO de todo lo que llega y solo después se
+    // convierte con (int)/(float) o se manda a la base. Un campo vacío pasa
+    // aquí: lo obligatorio lo sigue validando cada acción más abajo.
+    // a) Campos del formulario: el error sale debajo de cada campo.
+    $err_formato = erp_errores_formato([
+        'sel_diapago1'      => ['numero', 'err-dias', 'Seleccione días de pago válidos.'],
+        'sel_diapago2'      => ['numero', 'err-dias', 'Seleccione días de pago válidos.'],
+        'sel_diapago3'      => ['numero', 'err-dias', 'Seleccione días de pago válidos.'],
+        'txt_min_reembolso' => ['numero', 'err-min-reembolso', 'El valor mínimo de reembolso solo admite números enteros, sin puntos ni signos.'],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['errors'] = $err_formato;
+        echo json_encode($respuesta);
+        exit;
+    }
+
     try {
         // ---------- GUARDAR PARÁMETROS (INSERT o UPDATE según exista) ----------
         if (isset($_POST['btn_guardar'])) {
@@ -111,10 +129,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
 
     } catch (Exception $e) {
-        $mensaje = limpiar_error_pgsql($e->getMessage());
-        if (empty($mensaje)) {
-            $mensaje = $e->getMessage();
-        }
+        $mensaje = erp_limpiar_error_pg($e);   // librería común: mensaje claro, detalle técnico al log
         $respuesta['message'] = $mensaje;
         echo json_encode($respuesta);
         exit;
@@ -141,6 +156,19 @@ $dias_nombres = $dias_definidos
     : 'Sin definir';
 
 $min_reembolso_val = (float)($pmtros['val_min_reembolso'] ?? 0);
+
+// (01-dic) Festivos de hoy en adelante (próximos 6 meses), para la vista previa
+// de las próximas fechas de pago. Es la misma regla de Cronograma de pagos:
+// solo se programa en los días de pago, desde hoy, y nunca en un festivo.
+$list_festivos->execute();
+$festivos_pmt = [];
+$hoy_pmt   = date('Y-m-d');
+$hasta_pmt = date('Y-m-d', strtotime('+6 months'));
+foreach ($list_festivos->fetchAll(PDO::FETCH_ASSOC) as $fst) {
+    if ($fst['fecha'] >= $hoy_pmt && $fst['fecha'] <= $hasta_pmt) {
+        $festivos_pmt[$fst['fecha']] = $fst['nom_festivo'];
+    }
+}
 
 // Razón social (si Parámetros Generales la expone)
 $nom_empresa = $pmtros_grales['nom_empresa']
@@ -212,9 +240,16 @@ ob_start();
                             <div class="pmt-cc-stat-value" id="kpi-reembolso">$<?= number_format($min_reembolso_val, 0, ',', '.') ?></div>
                         </div>
 
+                        <!-- (01-dic) Días programados: mini semana, nombres y próximo día de pago -->
                         <div class="pmt-cc-stat pmt-cc-stat-wide">
                             <div class="pmt-cc-stat-label">Días programados</div>
+                            <div class="pmt-cc-week" id="kpi-semana" aria-hidden="true">
+                                <?php foreach ([1 => 'L', 2 => 'M', 3 => 'M', 4 => 'J', 5 => 'V', 6 => 'S'] as $num => $letra): ?>
+                                    <span class="pmt-cc-week-day <?= in_array($num, $dias_sel) ? 'on' : '' ?>" data-dia="<?= $num ?>" title="<?= DIAS_SEMANA[$num] ?>"><?= $letra ?></span>
+                                <?php endforeach; ?>
+                            </div>
                             <div class="pmt-cc-stat-days" id="kpi-dias-nombres"><?= htmlspecialchars($dias_nombres) ?></div>
+                            <div class="pmt-cc-next" id="kpi-proximo"></div>
                         </div>
 
                     </div>
@@ -236,7 +271,7 @@ ob_start();
             <div class="pmt-cfg-header">
                 <div class="pmt-cfg-icon"><i class="fas fa-sliders-h"></i></div>
                 <h2 class="pmt-cfg-title">Configurar Parámetros</h2>
-                <p class="pmt-cfg-sub">Parámetros de tesorería · NIT <?= htmlspecialchars($id_empresa_fijo) ?></p>
+                <p class="pmt-cfg-sub">Parámetros de tesorería · NIT <?= htmlspecialchars($id_empresa_fijo) ?> (viene de Parámetros Generales y no se modifica aquí)</p>
             </div>
 
             <div class="pmt-card">
@@ -250,23 +285,42 @@ ob_start();
                         <div class="pmt-fg">
                             <div class="week-head">
                                 <span class="pmt-fl" id="lbl-dias">Días de pago programados <span class="required">*</span></span>
-                                <span class="week-count" id="week-count"><?= $dias_definidos ?> de 3</span>
+                                <span class="week-count" id="week-count" title="Haga clic en un día para elegirlo o quitarlo. Debe elegir exactamente 3."><?= $dias_definidos ?> de 3</span>
                             </div>
 
-                            <div class="week-strip" id="week-strip" role="group" aria-labelledby="lbl-dias">
-                                <?php
-                                $dias_corto = [1 => 'L', 2 => 'M', 3 => 'M', 4 => 'J', 5 => 'V', 6 => 'S'];
-                                foreach ($dias_corto as $num => $letra):
-                                    $activo = in_array($num, $dias_sel);
-                                ?>
-                                    <button type="button"
-                                            class="week-day <?= $activo ? 'active' : '' ?>"
-                                            data-dia="<?= $num ?>"
-                                            aria-pressed="<?= $activo ? 'true' : 'false' ?>">
-                                        <span class="week-day-letter"><?= $letra ?></span>
-                                        <span class="week-day-name"><?= DIAS_SEMANA[$num] ?></span>
-                                    </button>
-                                <?php endforeach; ?>
+                            <!-- (01-dic) Un solo recuadro: arriba los días (fichas) y debajo, alineado
+                                 columna por columna, el calendario de las próximas 2 semanas -->
+                            <div class="week-box">
+                                <div class="week-strip" id="week-strip" role="group" aria-labelledby="lbl-dias">
+                                    <?php
+                                    $dias_corto = [1 => 'L', 2 => 'M', 3 => 'M', 4 => 'J', 5 => 'V', 6 => 'S'];
+                                    foreach ($dias_corto as $num => $letra):
+                                        $activo = in_array($num, $dias_sel);
+                                    ?>
+                                        <button type="button"
+                                                class="week-day <?= $activo ? 'active' : '' ?>"
+                                                data-dia="<?= $num ?>"
+                                                title="<?= DIAS_SEMANA[$num] ?>"
+                                                aria-pressed="<?= $activo ? 'true' : 'false' ?>">
+                                            <span class="week-day-letter"><?= $letra ?></span>
+                                            <span class="week-day-name"><?= DIAS_SEMANA[$num] ?></span>
+                                        </button>
+                                    <?php endforeach; ?>
+                                </div>
+
+                                <!-- Calendario de las próximas 2 semanas (lo pinta el JS y se actualiza al
+                                     marcar/desmarcar días, antes de guardar). Misma regla de Cronograma de
+                                     pagos: desde hoy, solo los días elegidos y nunca un festivo. -->
+                                <div class="pmt-cal">
+                                    <div class="pmt-cal-head">
+                                        <span>Próximas 2 semanas</span>
+                                        <span class="pmt-cal-ley">
+                                            <span class="ley pago">Día de pago</span>
+                                            <span class="ley festivo">Festivo</span>
+                                        </span>
+                                    </div>
+                                    <div class="pmt-cal-grid" id="pmt-cal-grid"></div>
+                                </div>
                             </div>
 
                             <!-- Valores que se envían al servidor (los llena el JS al hacer clic en los días) -->
@@ -276,28 +330,26 @@ ob_start();
                             <?php endfor; ?>
 
                             <span class="field-error" id="err-dias"></span>
-                            <p class="field-hint">Haga clic en un día para seleccionarlo o quitarlo. Debe elegir exactamente 3.</p>
+                            <p class="pmt-proximas-nota" id="pmt-proximas-nota"></p>
                         </div>
 
                         <div class="pmt-fg">
                             <label class="pmt-fl" for="min-reembolso">Valor mínimo de reembolso de caja menor</label>
                             <div class="input-money">
                                 <span class="money-prefix">$</span>
-                                <input type="number" id="min-reembolso" name="txt_min_reembolso" class="form-input"
-                                       placeholder="50000" min="0" max="99999999" step="1"
-                                       value="<?= htmlspecialchars($pmtros['val_min_reembolso'] ?? '0') ?>">
+                                <!-- (01-dic) Se ve con puntos de miles (500.000); al servidor va solo el número,
+                                     en el campo oculto txt_min_reembolso (la validación no cambia) -->
+                                <input type="text" id="min-reembolso" class="form-input" inputmode="numeric" autocomplete="off"
+                                       placeholder="50.000" maxlength="10"
+                                       value="<?= number_format($min_reembolso_val, 0, ',', '.') ?>">
+                                <input type="hidden" id="min-reembolso-val" name="txt_min_reembolso"
+                                       value="<?= (int)$min_reembolso_val ?>">
                             </div>
                             <span class="field-error" id="err-min-reembolso"></span>
                             <p class="field-hint">Monto a partir del cual se habilita la creación de una nueva caja menor.</p>
                         </div>
 
                         <span class="field-error" id="err-id-empresa"></span>
-
-                        <div class="pmt-hint">
-                            <i class="fas fa-info-circle"></i>
-                            <span>Seleccione los 3 días de la semana en los que la empresa programa sus pagos a proveedores. El NIT proviene de Parámetros Generales y no se modifica desde aquí.</span>
-                        </div>
-
                     </div>
                 </form>
 
@@ -317,6 +369,11 @@ ob_start();
     <?php endif; ?>
 
 </div>
+
+<!-- (01-dic) Festivos de los próximos meses, para la vista previa de fechas de pago -->
+<script>
+const festivosPmt = <?= json_encode((object)$festivos_pmt, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+</script>
 
 <!-- TOAST -->
 <div id="toast" class="tcx-toast hidden" role="status" aria-live="polite">

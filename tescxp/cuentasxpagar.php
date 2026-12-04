@@ -3,7 +3,7 @@
 $pageTitle        = 'ERP ADSO — Tesorería';
 $activeModule     = 'tescxp';
 $page_title       = "ADSOERP | Cuentas por Pagar";
-$page_description = "Registro y seguimiento de facturas de proveedores";
+$page_description = "Facturas de proveedores y nóminas por pagar que envía Gestión Humana";
 $page_icon        = "bi-receipt";
 $page_extra_css   = ['modules/tescxp/css/tcx_pantalla.css', 'modules/tescxp/css/tcx_modales.css', 'modules/tescxp/css/cuentasxpagar.css'];
 $page_extra_js    = ['modules/tescxp/js/cuentasxpagar.js'];
@@ -45,14 +45,12 @@ foreach ($proveedores_dp as $p) {
     ];
 }
 
-// Condiciones de pago efectivas de una factura:
-//   - Con orden de compra: manda el método de pago de la orden (met_pago).
-//     Si la orden es de contado → 1 cuota. Si es a crédito → hasta el
-//     máximo de cuotas pactado con el proveedor.
-//   - Compra directa (sin orden): manda lo pactado con el proveedor.
-// Devuelve ['credito' => bool, 'max_cuotas' => int].
-function condiciones_pago(array $cond_prov, ?bool $oc_credito): array {
-    $credito = $oc_credito ?? $cond_prov['credito'];
+// Condiciones de pago efectivas de una factura. (04-dic) Toda factura viene
+// de una orden de compra, y manda el método de pago de la orden (met_pago):
+// de contado → 1 cuota; a crédito → hasta el máximo de cuotas pactado con
+// el proveedor. Devuelve ['credito' => bool, 'max_cuotas' => int].
+function condiciones_pago(array $cond_prov, bool $oc_credito): array {
+    $credito = $oc_credito;
     return [
         'credito'    => $credito,
         'max_cuotas' => $credito ? max(1, $cond_prov['max_cuotas']) : 1,
@@ -121,6 +119,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Content-Type: application/json');
     $respuesta = ['success' => false, 'message' => '', 'errors' => []];
 
+    // ---------- LISTA BLANCA (librería común erpadso/lib, paso 4) ----------
+    // Primero se valida el FORMATO de todo lo que llega y solo después se
+    // convierte con (int)/(float) o se manda a la base. Un campo vacío pasa
+    // aquí: lo obligatorio lo sigue validando cada acción más abajo.
+    // a) Datos que no digita el usuario (ocultos): aviso general.
+    $err_formato = erp_errores_formato([
+        'hid_id_factura'    => ['numero', 'err-hid-factura', 'Factura no válida.'],
+        'hid_id_cxp_nomina' => ['numero', 'err-hid-cxp-nomina', 'Nómina no válida.'],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['message'] = reset($err_formato);
+        echo json_encode($respuesta);
+        exit;
+    }
+    // b) Campos del formulario: el error sale debajo de cada campo.
+    $err_formato = erp_errores_formato([
+        'txt_id_factura'     => ['numero', 'err-new-id-factura', 'El número de factura solo admite números.'],
+        'sel_id_proveedor'   => ['numero', 'err-new-proveedor', 'Seleccione un proveedor válido.'],
+        'hid_id_ordencompra' => ['numero', 'err-new-oc', 'Seleccione la orden de compra de la factura.'],
+        'txt_val_factura'    => ['numero', 'err-new-valor', 'El valor solo admite números enteros, sin puntos ni signos.'],
+        'txt_num_cuotas'     => ['numero', 'err-new-cuotas', 'El número de cuotas solo admite números.'],
+        'txt_obs_devolucion' => ['texto', 'err-dev-motivo', erp_msg_lista_blanca('El motivo de la devolución', 'texto')],
+    ]);
+    // Fechas (AAAA-MM-DD): la lista blanca no trae tipo fecha.
+    foreach (['txt_fec_emision' => 'err-new-emision'] as $campo_fecha => $id_err_fecha) {
+        $v_fecha = $_POST[$campo_fecha] ?? '';
+        if ($v_fecha === '') continue;
+        if (!is_string($v_fecha) || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v_fecha, $p_fecha)
+            || !checkdate((int)$p_fecha[2], (int)$p_fecha[3], (int)$p_fecha[1])) {
+            $err_formato[$id_err_fecha] = 'La fecha no es válida.';
+        }
+    }
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['errors'] = $err_formato;
+        echo json_encode($respuesta);
+        exit;
+    }
+
     try {
         // ---------- OBTENER CUOTAS DE UNA FACTURA (para el modal de detalle) ----------
         if (isset($_POST['btn_ver_cuotas'])) {
@@ -146,7 +184,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $fec_emision  = trim($_POST['txt_fec_emision']    ?? '');
             $val_factura  = (float)($_POST['txt_val_factura'] ?? 0);
             $num_cuotas   = (int)($_POST['txt_num_cuotas']    ?? 0);
-            $tiene_oc     = ($_POST['rad_tiene_oc'] ?? 'no') === 'si';
             $id_ordencompra = trim($_POST['hid_id_ordencompra'] ?? '');
 
             $errores = [];
@@ -167,21 +204,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $errores['err-new-cuotas'] = 'El número de cuotas debe estar entre 1 y 99.';
             }
 
-            // id_ordencompra DECIMAL(6,0) CHECK(> 0); NULL cuando la factura no
-            // viene de una orden (compra directa digitada en ventanilla)
-            if ($tiene_oc) {
-                if ($id_ordencompra === '' || !ctype_digit($id_ordencompra) || (int)$id_ordencompra < 1) {
-                    $errores['err-new-oc'] = 'Seleccione la orden de compra de la factura.';
-                } elseif (!isset($ordenes_idx[$id_ordencompra])) {
-                    $errores['err-new-oc'] = 'La orden de compra no está disponible.';
-                } elseif ($ordenes_idx[$id_ordencompra] !== $id_proveedor) {
-                    $errores['err-new-oc'] = 'La orden de compra pertenece a otro proveedor.';
-                } else {
-                    // Con orden de compra el valor no se digita: es el saldo
-                    // por facturar de la orden. Se toma del servidor, no del
-                    // formulario, para que no se pueda alterar.
-                    $val_factura = $ordenes_saldo_idx[$id_ordencompra];
-                }
+            // (04-dic) La orden de compra es OBLIGATORIA: no hay facturas sin
+            // orden (ya no existe la «compra directa»). id_ordencompra es
+            // DECIMAL(6,0) NOT NULL CHECK(> 0); fun_insert_cuentasxpagar lo
+            // vuelve a validar.
+            if ($id_ordencompra === '' || !ctype_digit($id_ordencompra) || (int)$id_ordencompra < 1) {
+                $errores['err-new-oc'] = 'Toda factura debe estar ligada a una orden de compra: seleccione la orden.';
+            } elseif (!isset($ordenes_idx[$id_ordencompra])) {
+                $errores['err-new-oc'] = 'La orden de compra no está disponible (debe estar aprobada y con saldo por facturar).';
+            } elseif ($ordenes_idx[$id_ordencompra] !== $id_proveedor) {
+                $errores['err-new-oc'] = 'La orden de compra pertenece a otro proveedor.';
+            } else {
+                // El valor no se digita: es el saldo por facturar de la orden.
+                // Se toma del servidor, no del formulario, para que no se pueda alterar.
+                $val_factura = $ordenes_saldo_idx[$id_ordencompra];
             }
 
             // Número de cuotas según la modalidad de pago (contado / crédito).
@@ -189,13 +225,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // la modalidad depende de ellos.
             if (!isset($errores['err-new-proveedor']) && !isset($errores['err-new-oc'])
                 && !isset($errores['err-new-cuotas'])) {
-                $oc_credito = $tiene_oc ? $ordenes_credito_idx[$id_ordencompra] : null;
-                $cond       = condiciones_pago($proveedores_cond_idx[$id_proveedor], $oc_credito);
+                $cond = condiciones_pago($proveedores_cond_idx[$id_proveedor], $ordenes_credito_idx[$id_ordencompra]);
 
                 if (!$cond['credito'] && $num_cuotas !== 1) {
-                    $errores['err-new-cuotas'] = $tiene_oc
-                        ? 'La orden de compra es de contado: la factura debe registrarse en 1 sola cuota.'
-                        : 'El proveedor no acepta crédito: la factura debe registrarse en 1 sola cuota.';
+                    $errores['err-new-cuotas'] = 'La orden de compra es de contado: la factura debe registrarse en 1 sola cuota.';
                 } elseif ($num_cuotas > $cond['max_cuotas']) {
                     $errores['err-new-cuotas'] = "El máximo de cuotas pactado con el proveedor es {$cond['max_cuotas']}.";
                 }
@@ -218,11 +251,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':wfec_vencimiento' => $fec_vencimiento,
                 ':wval_factura'     => $val_factura,
                 ':wnum_cuotas'      => $num_cuotas,
-                ':wid_ordencompra'  => $tiene_oc ? (int)$id_ordencompra : null,
+                ':wid_ordencompra'  => (int)$id_ordencompra,
             ]);
 
             $respuesta['success'] = true;
             $respuesta['message'] = 'Factura registrada correctamente. Las cuotas se generaron automáticamente.';
+            echo json_encode($respuesta);
+            exit;
+        }
+
+        // ---------- NÓMINA POR PAGAR: EMPLEADOS (para el modal de detalle) ----------
+        // (cxp-nomina 30-nov) Copia de los datos bancarios que envió Gestión
+        // Humana y, si ya fue al banco, la respuesta para cada empleado.
+        if (isset($_POST['btn_ver_cxp_nomina'])) {
+            $id_cxp_nomina = (int)($_POST['hid_id_cxp_nomina'] ?? 0);
+            if ($id_cxp_nomina <= 0) {
+                throw new Exception('Nómina no válida.');
+            }
+
+            $list_det_cxp_nomina->execute([':wid_cxp_nomina' => $id_cxp_nomina]);
+            $empleados = $list_det_cxp_nomina->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($empleados as &$emp) {
+                $emp['tipo_cuenta'] = es_verdadero($emp['ind_tipocuenta']) ? 'Corriente' : 'Ahorros';
+            }
+            unset($emp);
+
+            $respuesta['success']   = true;
+            $respuesta['empleados'] = $empleados;
+            echo json_encode($respuesta);
+            exit;
+        }
+
+        // ---------- NÓMINA POR PAGAR: DEVOLVER A GESTIÓN HUMANA ----------
+        // Solo si no está en un cronograma (lo valida fun_devolver_cxp_nomina).
+        // El motivo es obligatorio: es lo que lee Gestión Humana para corregir.
+        if (isset($_POST['btn_devolver_cxp_nomina'])) {
+            $id_cxp_nomina = (int)($_POST['hid_id_cxp_nomina'] ?? 0);
+            $motivo        = trim((string)($_POST['txt_obs_devolucion'] ?? ''));
+
+            if ($id_cxp_nomina <= 0) {
+                throw new Exception('Nómina no válida.');
+            }
+            $largo = mb_strlen($motivo);
+            if ($largo < 5 || $largo > 200) {
+                $respuesta['errors'] = ['err-dev-motivo' => 'Escriba el motivo de la devolución (entre 5 y 200 caracteres).'];
+                echo json_encode($respuesta);
+                exit;
+            }
+
+            $devolver_cxp_nomina->execute([
+                ':wid_cxp_nomina'  => $id_cxp_nomina,
+                ':wobs_devolucion' => $motivo,
+            ]);
+
+            $respuesta['success'] = true;
+            $respuesta['message'] = 'Nómina devuelta a Gestión Humana. Allá pueden corregir y volver a enviarla.';
             echo json_encode($respuesta);
             exit;
         }
@@ -233,9 +316,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
 
     } catch (Exception $e) {
-        $mensaje = limpiar_error_pgsql($e->getMessage());
-        if (empty($mensaje)) {
-            $mensaje = $e->getMessage();
+        $mensaje = erp_limpiar_error_pg($e);   // librería común: mensaje claro, detalle técnico al log
+        // El motivo de la devolución se muestra debajo de su campo
+        if (isset($_POST['btn_devolver_cxp_nomina']) && stripos($mensaje, 'motivo') !== false) {
+            $respuesta['errors'] = ['err-dev-motivo' => $mensaje];
+            echo json_encode($respuesta);
+            exit;
         }
         $respuesta['message'] = $mensaje;
         echo json_encode($respuesta);
@@ -249,6 +335,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $list_cuentasxpagar->execute();
 $facturas = $list_cuentasxpagar->fetchAll(PDO::FETCH_ASSOC);
 
+// (cxp-nomina 30-nov) Nóminas por pagar que envía Gestión Humana
+$list_cxp_nomina->execute();
+$cxp_nomina = $list_cxp_nomina->fetchAll(PDO::FETCH_ASSOC);
+$nominas_por_programar = count(array_filter($cxp_nomina, fn($n) => $n['estado'] === 'PENDIENTE'));
+
 // ============================================================
 // INICIO DEL HTML
 // ============================================================
@@ -261,69 +352,93 @@ ob_start();
     <div class="module-header">
         <div class="module-header-text">
             <h1>Cuentas por pagar</h1>
-            <p>Registro de facturas de proveedores y seguimiento de saldos. Haga clic en una factura para ver sus cuotas.</p>
+            <p>Facturas de proveedores y nóminas que envía Gestión Humana. Haga clic en una fila para ver su detalle.</p>
         </div>
         <div class="module-header-acciones">
             <button type="button" id="btn-add-factura" class="btn btn-primary"><i class="fas fa-plus"></i> Nueva factura</button>
         </div>
     </div>
 
-    <!-- Indicadores: los calcula cuentasxpagar.js sobre todas las facturas -->
+    <!-- SECCIONES (cxp-nomina 30-nov): las facturas se registran aquí; las
+         nóminas llegan cuando Gestión Humana pulsa «Enviar a Tesorería». -->
+    <div class="ap-tabs" role="tablist" aria-label="Tipo de cuenta por pagar">
+        <button type="button" class="ap-tab active" role="tab" aria-selected="true" data-tab="facturas">
+            <i class="fas fa-file-invoice-dollar"></i> Facturas
+            <span class="ap-tab-count"><?= count($facturas) ?></span>
+        </button>
+        <button type="button" class="ap-tab" role="tab" aria-selected="false" data-tab="nomina">
+            <i class="fas fa-users"></i> Nómina
+            <span class="ap-tab-count"><?= count($cxp_nomina) ?></span>
+            <?php if ($nominas_por_programar > 0): ?>
+                <span class="ap-tab-alerta" title="Nóminas recibidas de Gestión Humana que aún no están en un cronograma"><?= $nominas_por_programar ?> por programar</span>
+            <?php endif; ?>
+        </button>
+    </div>
+
+    <!-- Indicadores de la sección activa: los calcula cuentasxpagar.js -->
     <div class="stats-grid">
         <div class="stat-card" style="--i:0">
-            <div class="stat-icon blue"><i class="fas fa-file-invoice-dollar"></i></div>
+            <div class="stat-icon blue"><i class="fas fa-file-invoice-dollar" id="stat-1-icono"></i></div>
             <div class="stat-info">
-                <div class="stat-label">Total facturas</div>
+                <div class="stat-label" id="stat-1-label">Total facturas</div>
                 <div class="stat-value" id="stat-total">0</div>
-                <div class="stat-hint">Registradas</div>
+                <div class="stat-hint" id="stat-1-hint">Registradas</div>
             </div>
         </div>
         <div class="stat-card" style="--i:1">
-            <div class="stat-icon amber"><i class="fas fa-clock"></i></div>
+            <div class="stat-icon amber"><i class="fas fa-clock" id="stat-2-icono"></i></div>
             <div class="stat-info">
-                <div class="stat-label">En deuda</div>
+                <div class="stat-label" id="stat-2-label">En deuda</div>
                 <div class="stat-value" id="stat-pendientes">0</div>
-                <div class="stat-hint">Con saldo por pagar</div>
+                <div class="stat-hint" id="stat-2-hint">Con saldo por pagar</div>
             </div>
         </div>
         <div class="stat-card" style="--i:2">
-            <div class="stat-icon rose"><i class="fas fa-exclamation-triangle"></i></div>
+            <div class="stat-icon rose"><i class="fas fa-exclamation-triangle" id="stat-3-icono"></i></div>
             <div class="stat-info">
-                <div class="stat-label">Vencidas</div>
+                <div class="stat-label" id="stat-3-label">Vencidas</div>
                 <div class="stat-value" id="stat-vencidas">0</div>
-                <div class="stat-hint">Pasaron su vencimiento</div>
+                <div class="stat-hint" id="stat-3-hint">Pasaron su vencimiento</div>
             </div>
         </div>
         <div class="stat-card" style="--i:3">
-            <div class="stat-icon green"><i class="fas fa-coins"></i></div>
+            <div class="stat-icon green"><i class="fas fa-coins" id="stat-4-icono"></i></div>
             <div class="stat-info">
-                <div class="stat-label">Saldo por pagar</div>
+                <div class="stat-label" id="stat-4-label">Saldo por pagar</div>
                 <div class="stat-value" id="stat-saldo">$0</div>
                 <div class="stat-hint" id="stat-saldo-hint">De las facturas en deuda</div>
             </div>
         </div>
     </div>
 
-    <!-- Filtros (componente "filtros": píldoras con conteo) -->
+    <!-- Filtros (componente "filtros": píldoras con conteo). Cada sección tiene los suyos -->
     <div class="filter-bar">
         <div class="filter-row">
             <div class="search-wrapper">
                 <span class="search-icon"><i class="fas fa-search"></i></span>
-                <input type="search" id="factura-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por proveedor, NIT, factura u orden...">
+                <input type="search" id="factura-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por proveedor, NIT, factura u orden..." data-texto="busqueda">
             </div>
-            <div class="filter-toggle-group" role="group" aria-label="Estado" data-para="factura-filtro-estado">
+            <div class="filter-toggle-group" role="group" aria-label="Estado" data-para="factura-filtro-estado" id="fac-filtros">
                 <button type="button" class="filter-toggle active" data-valor="all" aria-pressed="true">Todas <span class="count" id="fac-cnt-all"></span></button>
                 <button type="button" class="filter-toggle" data-valor="pendiente" aria-pressed="false">En deuda <span class="count" id="fac-cnt-pendiente"></span></button>
                 <button type="button" class="filter-toggle" data-valor="vencida" aria-pressed="false">Vencidas <span class="count" id="fac-cnt-vencida"></span></button>
                 <button type="button" class="filter-toggle" data-valor="pagada" aria-pressed="false">Pagadas <span class="count" id="fac-cnt-pagada"></span></button>
             </div>
             <input type="hidden" id="factura-filtro-estado" value="all">
+            <div class="filter-toggle-group" role="group" aria-label="Estado de la nómina" data-para="cxpn-filtro-estado" id="cxpn-filtros" hidden>
+                <button type="button" class="filter-toggle active" data-valor="all" aria-pressed="true">Todas <span class="count" id="cxpn-cnt-all"></span></button>
+                <button type="button" class="filter-toggle" data-valor="por_programar" aria-pressed="false">Por programar <span class="count" id="cxpn-cnt-por_programar"></span></button>
+                <button type="button" class="filter-toggle" data-valor="en_tramite" aria-pressed="false">En trámite <span class="count" id="cxpn-cnt-en_tramite"></span></button>
+                <button type="button" class="filter-toggle" data-valor="pagada" aria-pressed="false">Pagadas <span class="count" id="cxpn-cnt-pagada"></span></button>
+                <button type="button" class="filter-toggle" data-valor="devuelta" aria-pressed="false">Devueltas <span class="count" id="cxpn-cnt-devuelta"></span></button>
+            </div>
+            <input type="hidden" id="cxpn-filtro-estado" value="all">
             <button type="button" id="btn-clear-filters" class="btn-clear-filter" hidden><i class="fas fa-eraser"></i> Limpiar</button>
         </div>
         <div class="filter-info" id="facturas-count" aria-live="polite">0 resultados</div>
     </div>
 
-    <!-- Lista: la pinta cuentasxpagar.js; clic en la fila abre el detalle; el paginador agrega su pie -->
+    <!-- Listas (una por sección): las pinta cuentasxpagar.js; clic en la fila abre el detalle; el paginador agrega su pie -->
     <div class="table-container" data-lista>
         <div data-lista-scroll>
             <table id="facturas-table" class="data-table" data-erp-movil data-erp-movil-titulo="3">
@@ -342,6 +457,20 @@ ob_start();
                 </thead>
                 <tbody id="facturas-tbody"></tbody>
             </table>
+            <table id="cxpn-table" class="data-table" data-erp-movil data-erp-movil-titulo="1" hidden>
+                <thead>
+                    <tr>
+                        <th>Nómina</th>
+                        <th>Periodo</th>
+                        <th>Recibida</th>
+                        <th class="text-center">Empleados</th>
+                        <th class="text-right">Total</th>
+                        <th>Cronograma</th>
+                        <th>Estado</th>
+                    </tr>
+                </thead>
+                <tbody id="cxpn-tbody"></tbody>
+            </table>
         </div>
     </div>
 </div>
@@ -352,13 +481,35 @@ ob_start();
         <div class="modal-header">
             <div>
                 <h3>Nueva factura</h3>
-                <p>Registre una factura de proveedor</p>
+                <p>Registre la factura de una orden de compra</p>
             </div>
             <button type="button" class="modal-close btn-close-new-modal" aria-label="Cerrar"><i class="fas fa-times"></i></button>
         </div>
         <div class="modal-body">
             <form id="new-factura-form" novalidate>
                 <input type="hidden" name="btn_nuevo" value="1">
+
+                <!-- (04-dic) ORDEN DE COMPRA — OBLIGATORIA. Toda factura viene de una
+                     orden de compra aprobada con saldo por facturar: la orden define el
+                     proveedor, el valor (su saldo) y si es de contado o a crédito.
+                     Ya no existe la «compra directa». -->
+                <div class="form-field oc-field">
+                    <input type="hidden" name="hid_id_ordencompra" id="new-id-ordencompra" value="">
+                    <label class="form-label">Orden de compra <span class="required">*</span></label>
+                    <!-- Resumen de lo elegido; el detalle se busca en su propio modal -->
+                    <div class="oc-selected" id="oc-selected">
+                        <span class="oc-selected-ico" aria-hidden="true"><i class="fas fa-file-invoice"></i></span>
+                        <div class="oc-selected-info">
+                            <span class="oc-selected-num" id="oc-selected-num">Ninguna orden seleccionada</span>
+                            <span class="oc-selected-meta" id="oc-selected-meta">Busque la orden de compra de la que viene esta factura.</span>
+                        </div>
+                        <button type="button" class="btn btn-secondary" id="btn-open-oc-modal">
+                            <i class="fas fa-magnifying-glass"></i> <span id="btn-open-oc-texto">Buscar orden</span>
+                        </button>
+                    </div>
+                    <span class="field-error" id="err-new-oc"></span>
+                </div>
+
                 <!-- Número y proveedor comparten fila (el modal es más ancho) -->
                 <div class="form-grid form-grid-factura">
                 <div class="form-field">
@@ -400,43 +551,8 @@ ob_start();
                         <p class="field-hint">Calculada automáticamente: emisión + días de pago del proveedor.</p>
                     </div>
                 </div>
-                <!-- Pregunta de orden de compra y selector de la orden en la misma fila -->
-                <div class="form-grid form-grid-oc">
-                <div class="form-field">
-                    <label class="form-label">¿La factura tiene orden de compra? <span class="required">*</span></label>
-                    <div class="oc-choice">
-                        <label class="oc-choice-opt">
-                            <input type="radio" name="rad_tiene_oc" value="no" checked="checked">
-                            <span>No, compra directa</span>
-                        </label>
-                        <label class="oc-choice-opt">
-                            <input type="radio" name="rad_tiene_oc" value="si">
-                            <span>Sí, viene de una orden</span>
-                        </label>
-                    </div>
-                </div>
-
-                <div id="oc-picker" class="form-field" style="display:none">
-                    <input type="hidden" name="hid_id_ordencompra" id="new-id-ordencompra" value="">
-                    <label class="form-label">Orden de Compra <span class="required">*</span></label>
-
-                    <!-- Resumen de lo elegido; el detalle se busca en su propio modal -->
-                    <div class="oc-selected" id="oc-selected">
-                        <div class="oc-selected-info">
-                            <span class="oc-selected-num" id="oc-selected-num">Ninguna orden seleccionada</span>
-                            <span class="oc-selected-meta" id="oc-selected-meta">Busque la orden que corresponde a esta factura.</span>
-                        </div>
-                        <button type="button" class="btn btn-secondary" id="btn-open-oc-modal">
-                            <i class="fas fa-magnifying-glass"></i> Buscar orden
-                        </button>
-                    </div>
-                    <span class="field-error" id="err-new-oc"></span>
-                </div>
-                </div>
-
                 <!-- CONDICIONES DE PAGO
-                     La modalidad (contado / crédito) la define la orden de compra;
-                     en compra directa, lo pactado con el proveedor. La arma
+                     La modalidad (contado / crédito) la define la orden de compra. La arma
                      actualizarModalidadPago() en cuentasxpagar.js. -->
                 <div class="pago-modalidad" id="pago-modalidad" data-estado="pendiente">
                     <span class="pago-modalidad-icono"><i class="fas fa-hand-holding-dollar" id="pago-modalidad-icono"></i></span>
@@ -450,10 +566,10 @@ ob_start();
                 <div class="form-grid">
                     <div class="form-field">
                         <label class="form-label">Valor de la Factura <span class="required">*</span></label>
-                        <!-- Con orden de compra queda bloqueado (readonly) con el saldo por facturar de la orden -->
+                        <!-- Siempre bloqueado (readonly): es el saldo por facturar de la orden de compra -->
                         <div class="valor-wrap">
-                            <input type="number" id="new-val-factura" name="txt_val_factura" class="form-input" placeholder="Ej: 1500000" min="0" max="9999999999" step="1">
-                            <i class="fas fa-lock valor-lock" id="valor-lock" style="display:none"></i>
+                            <input type="number" id="new-val-factura" name="txt_val_factura" class="form-input bloqueado" placeholder="Seleccione la orden de compra" min="0" max="9999999999" step="1" readonly>
+                            <i class="fas fa-lock valor-lock" id="valor-lock"></i>
                         </div>
                         <p class="field-hint" id="valor-hint"></p>
                         <span class="field-error" id="err-new-valor"></span>
@@ -487,7 +603,7 @@ ob_start();
         <div class="modal-header">
             <div>
                 <h3>Seleccionar orden de compra</h3>
-                <p>Órdenes aprobadas que aún no tienen factura asociada</p>
+                <p>Órdenes aprobadas con saldo por facturar</p>
             </div>
             <button type="button" class="modal-close" id="close-oc-modal" aria-label="Cerrar"><i class="fas fa-times"></i></button>
         </div>
@@ -497,7 +613,7 @@ ob_start();
             <div class="oc-filter-bar">
                 <div class="search-wrapper">
                     <span class="search-icon"><i class="fas fa-search"></i></span>
-                    <input type="search" id="oc-search" class="search-input" autocomplete="off" placeholder="Buscar por número de orden o proveedor...">
+                    <input type="search" id="oc-search" class="search-input" autocomplete="off" placeholder="Buscar por número de orden o proveedor..." data-texto="busqueda">
                 </div>
                 <select id="oc-filtro-proveedor" class="form-input" aria-label="Filtrar por proveedor">
                     <option value="">Todos los proveedores</option>
@@ -507,8 +623,18 @@ ob_start();
                         </option>
                     <?php endforeach; ?>
                 </select>
+                <!-- (01-dic) «Limpiar» va en esta fila y se oculta con visibility (no display):
+                     conserva su lugar y los filtros no saltan de línea -->
+                <button type="button" id="btn-oc-clear" class="btn-clear-filter" style="visibility:hidden">
+                    <i class="fas fa-times"></i> Limpiar
+                </button>
             </div>
-            <p class="field-hint" id="oc-prov-lock-hint" style="display:none"></p>
+            <!-- (01-dic) Aviso del proveedor + cantidad de órdenes: una línea fija
+                 (con o sin proveedor bloqueado), la ventana no cambia de alto -->
+            <div class="oc-hint-row">
+                <p class="field-hint oc-prov-hint" id="oc-prov-lock-hint"></p>
+                <span class="filter-info" id="oc-count"></span>
+            </div>
 
             <div class="oc-filter-bar oc-filter-bar-sec">
                 <div class="oc-filter-field">
@@ -532,19 +658,20 @@ ob_start();
                     <button type="button" class="oc-toggle" data-met="credito">Crédito</button>
                     <button type="button" class="oc-toggle" data-met="contado">Contado</button>
                 </div>
-                <button type="button" id="btn-oc-clear" class="btn-clear-filter" style="display:none">
-                    <i class="fas fa-times"></i> Limpiar
-                </button>
-                <span class="filter-info" id="oc-count"></span>
             </div>
 
             <div id="oc-list" class="oc-list"></div>
         </div>
         <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" id="cancel-oc-modal">Cancelar</button>
-            <button type="button" id="btn-confirm-oc" class="btn btn-primary" disabled="disabled">
-                <i class="fas fa-check"></i> Usar esta orden
-            </button>
+            <!-- (01-dic) Paginador de las órdenes (5 por página), el mismo de los detalles -->
+            <div class="cxpn-emp-pag-slot" id="oc-pag-slot"></div>
+            <!-- (01-dic) Los dos botones van juntos: «Usar esta orden» siempre a la derecha de «Cancelar» -->
+            <div class="oc-footer-btns">
+                <button type="button" class="btn btn-secondary" id="cancel-oc-modal">Cancelar</button>
+                <button type="button" id="btn-confirm-oc" class="btn btn-primary" disabled="disabled">
+                    <i class="fas fa-check"></i> Usar esta orden
+                </button>
+            </div>
         </div>
     </div>
 </div>
@@ -562,7 +689,70 @@ ob_start();
             </div>
         </div>
         <div class="modal-footer">
+            <!-- (detalle-factura 01-dic) Paginador de las cuotas (6 por página), igual
+                 que el de los empleados de la nómina: lo pinta cuentasxpagar.js. -->
+            <div class="cxpn-emp-pag-slot" id="cuotas-pag-slot"></div>
             <button type="button" class="btn btn-secondary" id="close-detail-btn">Cerrar</button>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: DETALLE DE UNA NÓMINA POR PAGAR (cxp-nomina 30-nov)
+     Lo llena cuentasxpagar.js (openNominaDetail): datos del envío, dónde va
+     en el flujo (cronograma, archivo plano) y la lista de empleados. -->
+<div id="modal-cxpn-detail" class="modal-overlay hidden">
+    <div class="modal-box modal-box-lg">
+        <div class="modal-header">
+            <div><h3 id="cxpn-detail-title">Nómina por pagar</h3><p id="cxpn-detail-subtitle">Empleados y valores que envió Gestión Humana</p></div>
+            <button type="button" class="modal-close" id="close-cxpn-detail" aria-label="Cerrar"><i class="fas fa-times"></i></button>
+        </div>
+        <div class="modal-body">
+            <div id="cxpn-detail-content"></div>
+            <h4 class="detail-subheading"><i class="fas fa-users"></i> <span id="cxpn-detail-emp-titulo">Empleados</span></h4>
+            <div id="cxpn-detail-empleados" class="cxp-lista-fija">
+                <div class="empty-state"><i class="fas fa-spinner fa-spin"></i><p>Cargando...</p></div>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <!-- Paginador de los empleados (6 por página): lo pinta cuentasxpagar.js.
+                 Va en el pie para que siempre se vea sin tener que desplazarse. -->
+            <div class="cxpn-emp-pag-slot" id="cxpn-emp-pag-slot"></div>
+            <button type="button" class="btn btn-secondary" id="close-cxpn-detail-btn">Cerrar</button>
+            <button type="button" class="btn btn-danger" id="cxpn-btn-devolver" hidden><i class="fas fa-rotate-left"></i> Devolver a Gestión Humana</button>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: DEVOLVER UNA NÓMINA A GESTIÓN HUMANA (después del detalle: queda encima) -->
+<div id="modal-cxpn-devolver" class="modal-overlay hidden">
+    <div class="modal-box modal-box-sm">
+        <div class="modal-header">
+            <div>
+                <h3>Devolver a Gestión Humana</h3>
+                <p id="cxpn-devolver-subtitulo"></p>
+            </div>
+            <button type="button" class="modal-close btn-close-cxpn-devolver" aria-label="Cerrar"><i class="fas fa-times"></i></button>
+        </div>
+        <div class="modal-body">
+            <form id="cxpn-devolver-form" novalidate>
+                <input type="hidden" name="btn_devolver_cxp_nomina" value="1">
+                <input type="hidden" name="hid_id_cxp_nomina" id="cxpn-devolver-id" value="">
+                <p class="config-hint">
+                    <i class="fas fa-info-circle"></i>
+                    <span>La nómina sale de Tesorería y los empleados vuelven a quedar pendientes en Liquidar Nómina, para que Gestión Humana corrija y la envíe otra vez.</span>
+                </p>
+                <div class="form-field">
+                    <label class="form-label" for="cxpn-devolver-motivo">Motivo de la devolución <span class="required">*</span></label>
+                    <textarea id="cxpn-devolver-motivo" name="txt_obs_devolucion" class="form-input" minlength="5" maxlength="200" rows="3" data-texto="texto" data-error="err-dev-motivo"
+                              placeholder="Ej: La cuenta de Luis Gómez no existe en el banco; verificarla antes de reenviar"></textarea>
+                    <span class="field-hint">Lo verá Gestión Humana. Entre 5 y 200 caracteres.</span>
+                    <span class="field-error" id="err-dev-motivo"></span>
+                </div>
+            </form>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary btn-close-cxpn-devolver">Cancelar</button>
+            <button type="button" class="btn btn-danger" id="cxpn-devolver-ok"><i class="fas fa-rotate-left"></i> Devolver</button>
         </div>
     </div>
 </div>
@@ -598,6 +788,7 @@ ob_start();
 <script>
 const ordenesData = <?= json_encode($ordenes) ?>;
 const facturasData = <?= json_encode(array_values($facturas), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+const cxpNominaData = <?= json_encode(array_values($cxp_nomina), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 </script>
 
 <?php

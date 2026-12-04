@@ -11,24 +11,8 @@
    ============================================================ */
 
 /* ---- Ventanas: anchos ---- */
-#modal-oc .modal-box     { max-width: 820px; }
-#modal-detail .modal-box { max-width: 560px; }
-
-/* ---- Cuotas (lista dentro del detalle) ---- */
-.erp-modal .cuota-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 16px;
-    margin-bottom: 10px;
-    background: var(--erp-subtle);
-    border: 1px solid var(--erp-line);
-    border-radius: 16px;
-}
-.erp-modal .cuota-num   { font-size: 13px; font-weight: 700; color: var(--erp-text); }
-.erp-modal .cuota-fecha { white-space: nowrap; font-size: 10px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--erp-muted); }
-.erp-modal .cuota-valor { white-space: nowrap; font-size: 14px; font-weight: 800; color: var(--erp-strong); font-variant-numeric: tabular-nums; }
+/* #modal-oc: ancho y alto en «SELECCIONAR ORDEN DE COMPRA» (al final del archivo) */
+/* #modal-detail: ancho y alto en «DETALLE DE FACTURA» (al final del archivo) */
 
 /* ---- Nota de previsualización de cuotas ---- */
 .erp-modal .config-hint {
@@ -46,36 +30,8 @@
 .erp-modal .config-hint i { color: var(--erp-primary); font-size: 14px; margin-top: 1px; flex-shrink: 0; }
 
 /* ============================================
-   ORDEN DE COMPRA (elección + selector)
+   ORDEN DE COMPRA (obligatoria desde 04-dic: resumen + selector)
    ============================================ */
-.erp-modal .oc-choice {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-}
-
-.erp-modal .oc-choice-opt {
-    display: flex; align-items: center; gap: 10px;
-    border: 1px solid var(--erp-line);
-    border-radius: 12px;
-    padding: 12px 14px;
-    cursor: pointer;
-    font-size: 13px; font-weight: 600;
-    color: var(--erp-text);
-    transition: all 0.2s;
-}
-
-.erp-modal .oc-choice-opt:hover { border-color: var(--erp-line-strong); background: var(--erp-subtle); }
-
-/* La opción marcada se resalta con el borde, no con un relleno fuerte */
-.erp-modal .oc-choice-opt:has(input:checked) {
-    border-color: var(--erp-primary);
-    background: var(--erp-soft);
-    color: var(--erp-primary-strong);
-}
-
-.erp-modal .oc-choice-opt input { accent-color: var(--erp-primary); width: 16px; height: 16px; flex-shrink: 0; }
-
 /* ---- Resumen de la orden elegida (en el formulario) ---- */
 .erp-modal .oc-selected {
     display: flex; align-items: center; justify-content: space-between;
@@ -281,28 +237,32 @@
     padding: 10px 12px;
 }
 
-/* La pregunta y sus dos opciones comparten fila */
-#new-factura-form .oc-choice { gap: 8px; }
-#new-factura-form .oc-choice-opt { padding: 10px 12px; }
-
-#new-factura-form .oc-selected { padding: 11px 14px; }
+/* (04-dic) La orden de compra va primero y a todo el ancho: de ella salen el
+   proveedor, el valor y la modalidad de pago */
+#new-factura-form .oc-selected { padding: 10px 14px; gap: 12px; flex-wrap: nowrap; justify-content: flex-start; }
+#new-factura-form .oc-selected-info { flex: 1 1 auto; }
+#new-factura-form .oc-selected-num,
+#new-factura-form .oc-selected-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#new-factura-form .oc-selected .btn { padding: 8px 14px; font-size: 12px; }
+#new-factura-form .oc-selected-ico {
+    width: 36px; height: 36px; flex-shrink: 0; display: grid; place-items: center; border-radius: 10px;
+    background: var(--erp-surface); color: var(--erp-sub); font-size: 15px; border: 1px solid var(--erp-line);
+}
+#new-factura-form .oc-selected.sel .oc-selected-ico { background: var(--erp-primary); border-color: var(--erp-primary); color: #fff; }
+/* Sin órdenes para facturar: aviso en amarillo (no se puede registrar la factura) */
+#new-factura-form .oc-selected.sin-ordenes { background: var(--erp-warning-bg); border-color: color-mix(in srgb, var(--erp-warning) 45%, var(--erp-surface)); }
+#new-factura-form .oc-selected.sin-ordenes .oc-selected-ico { color: var(--erp-warning-strong); }
+#new-factura-form .oc-selected.sin-ordenes :is(.oc-selected-num, .oc-selected-meta) { color: var(--erp-warning-ink); white-space: normal; }
 
 /* ---- COLUMNA DE ORDEN DE COMPRA EN LA TABLA ---- */
-#mod-cuentasxpagar .oc-tag {
-    display: inline-block;
-    background: var(--erp-soft);
-    color: var(--erp-primary-strong);
-    border-radius: 6px;
-    padding: 3px 8px;
-    font-size: 11.5px; font-weight: 700;
-    white-space: nowrap;
+/* (detalle-factura 01-dic) También en el detalle de la factura */
+:is(#mod-cuentasxpagar, #modal-detail) .oc-tag {
+    /* (04-dic) Óvalo como el del estado («En deuda»), en azul oscuro: «Orden de compra #N».
+       Color fijo (no mezclado con --erp-primary): con el azul de la base salía casi negro. */
+    background: #1f43a8;
+    color: #fff;
 }
-
-/* Sin orden no hay dato que mostrar: se marca como compra directa */
-#mod-cuentasxpagar .oc-directa {
-    font-size: 11.5px; font-weight: 600;
-    color: var(--erp-muted);
-}
+:is(#mod-cuentasxpagar, #modal-detail) .oc-tag::before { background: color-mix(in srgb, #fff 70%, transparent); }
 
 /* ============================================
    MODALIDAD DE PAGO (CONTADO / CRÉDITO)
@@ -412,21 +372,11 @@
    Al ser más ancho, campos que antes iban uno debajo del otro
    comparten fila (número + proveedor, pregunta de OC + orden).
    ============================================ */
-.erp-modal .modal-box.modal-box-factura { max-width: 880px; }
+.erp-modal .modal-box.modal-box-factura { width: min(880px, calc(100vw - 32px)); max-width: min(880px, calc(100vw - 32px)); }   /* (04-dic) ancho fijo: no cambia con el texto de la orden */
 .erp-modal .modal-box-factura .modal-body { padding: 20px 24px; }
 
 /* Número de factura angosto, proveedor ancho */
 #new-factura-form .form-grid-factura { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
-
-/* Pregunta de OC y selector de la orden lado a lado */
-#new-factura-form .form-grid-oc { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
-#new-factura-form .form-grid-oc .form-field { margin-bottom: 0; }
-#new-factura-form .form-grid-oc .oc-selected { padding: 9px 12px; gap: 10px; flex-wrap: nowrap; }
-#new-factura-form .form-grid-oc .oc-selected .btn { padding: 8px 14px; font-size: 12px; }
-#new-factura-form .form-grid-oc .oc-selected-num,
-#new-factura-form .form-grid-oc .oc-selected-meta {
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
 
 /* ---- Valor de la factura bloqueado (viene de la orden de compra) ---- */
 .erp-modal .valor-wrap { position: relative; }
@@ -455,12 +405,433 @@
 #valor-hint:empty { display: none; }
 
 @media (max-width: 900px) {
-    #new-factura-form .form-grid-factura,
-    #new-factura-form .form-grid-oc { grid-template-columns: 1fr; }
-    #new-factura-form .form-grid-oc .form-field { margin-bottom: 11px; }
+    #new-factura-form .form-grid-factura { grid-template-columns: 1fr; }
+    #new-factura-form .oc-selected { flex-wrap: wrap; }
+    #new-factura-form .oc-selected-info { flex-basis: calc(100% - 48px); }
 }
 
 /* ---- Lista: 9 columnas, celdas algo más angostas para que quepan sin desplazar de lado ---- */
 #mod-cuentasxpagar .data-table thead th,
 #mod-cuentasxpagar .data-table tbody td { padding-left: 12px; padding-right: 12px; }
 #mod-cuentasxpagar .data-table tbody td:nth-child(3) { min-width: 160px; }
+
+/* ============================================================
+   (cxp-nomina 30-nov) NÓMINAS POR PAGAR
+   Pestaña "Nómina" de la lista y su ventana de detalle.
+   ============================================================ */
+
+/* Lista: nómina sin cronograma */
+#mod-cuentasxpagar .cxpn-sin-crono {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    border: 1px dashed var(--erp-line-strong); color: var(--erp-muted); font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+#mod-cuentasxpagar .cxpn-sin-crono i { font-size: 11px; }
+#mod-cuentasxpagar .tcx-estado { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+#mod-cuentasxpagar .filter-toggle-group[hidden] { display: none; }
+
+/* Detalle: ancho y lista de empleados */
+/* La ventana no pasa del alto de la pantalla: encabezado y pie quedan fijos
+   y el cuerpo (datos + empleados) se desplaza con su propio scroll. */
+#modal-cxpn-detail .modal-box {
+    /* Ancho fijo (no depende del contenido de la página de empleados) */
+    width: min(960px, calc(100vw - 32px));
+    max-width: min(960px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+}
+#modal-cxpn-detail .modal-header,
+#modal-cxpn-detail .modal-footer { flex-shrink: 0; }
+#modal-cxpn-detail .modal-header { padding-top: 16px; padding-bottom: 14px; }
+#modal-cxpn-detail .modal-footer { padding-top: 12px; padding-bottom: 12px; }
+/* El scroll queda solo como respaldo para pantallas muy bajas (celular,
+   portátil con zoom): con la versión compacta de abajo, la página de
+   6 empleados entra completa en una pantalla normal y no aparece la barra. */
+#modal-cxpn-detail .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;              /* sin esto el flex no deja encoger y no aparece el scroll */
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-top: 14px; padding-bottom: 14px;
+}
+
+/* ---- Versión compacta del detalle de la nómina ---- */
+#modal-cxpn-detail .config-hint { margin: 0 0 12px; padding: 8px 12px; }
+/* Datos de la nómina en 3 columnas (antes 2): ocupan la mitad de alto */
+#modal-cxpn-detail .detail-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 18px;
+    margin-bottom: 12px;
+}
+#modal-cxpn-detail .detail-subheading { margin: 0 0 8px; }
+.erp-modal .cxpn-emp-lista {
+    --cxpn-cols: minmax(0, 1.4fr) minmax(0, 1.1fr) minmax(0, 1fr) minmax(110px, auto);
+    border: 1px solid var(--erp-line); border-radius: 14px;
+    overflow: hidden;           /* navegadores viejos */
+    overflow: clip;             /* recorta las esquinas sin romper el encabezado fijo (sticky) */
+}
+/* Encabezado de la lista de empleados visible mientras se desplaza */
+.erp-modal .cxpn-emp-cab { position: sticky; top: 0; z-index: 1; }
+.erp-modal .cxpn-emp {
+    display: grid; grid-template-columns: var(--cxpn-cols); align-items: center; gap: 14px;
+    padding: 11px 16px; border-bottom: 1px solid var(--erp-line);
+}
+.erp-modal .cxpn-emp:last-child { border-bottom: 0; }
+.erp-modal .cxpn-emp.rechazado { box-shadow: inset 4px 0 0 var(--erp-danger-strong); }
+.erp-modal .cxpn-emp-cab {
+    padding-top: 9px; padding-bottom: 9px; background: var(--erp-subtle);
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+.erp-modal .cxpn-emp-cab .der { text-align: right; }
+.erp-modal .cxpn-emp > span { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+/* Filas de empleados de ALTO FIJO: todas miden lo mismo (con o sin motivo de
+   rechazo, nombres largos o cortos), y la última página se completa con filas
+   vacías (.cxpn-emp-vacia). Así la ventana no cambia de tamaño al pasar de página.
+   Los textos van en una sola línea; si no caben se cortan con "…" y el texto
+   completo sale al pasar el mouse (title). */
+#modal-cxpn-detail .cxpn-emp:not(.cxpn-emp-cab) {
+    box-sizing: border-box;
+    height: 54px;
+    padding-top: 7px; padding-bottom: 7px;
+    overflow: hidden;
+}
+#modal-cxpn-detail .cxpn-emp-cab { padding-top: 7px; padding-bottom: 7px; }
+#modal-cxpn-detail .cxpn-emp > span { gap: 1px; }
+#modal-cxpn-detail .cxpn-emp b,
+#modal-cxpn-detail .cxpn-emp small {
+    line-height: 1.3;
+    max-width: 100%;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#modal-cxpn-detail .cxpn-emp-resp .badge { padding-top: 2px; padding-bottom: 2px; }
+.erp-modal .cxpn-emp b { font-size: 12.5px; font-weight: 700; line-height: 1.35; color: var(--erp-text); overflow-wrap: anywhere; }
+.erp-modal .cxpn-emp-quien b { font-size: 13px; color: var(--erp-strong); }
+.erp-modal .cxpn-emp small { font-size: 11.5px; line-height: 1.4; color: var(--erp-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.erp-modal .cxpn-emp-resp small { color: var(--erp-danger-ink); }
+.erp-modal .cxpn-emp-valor {
+    align-items: flex-end !important; font-size: 14px; font-weight: 800; color: var(--erp-strong);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+
+/* Paginador de empleados (6 por página): vive en el pie de la ventana, a la
+   izquierda de los botones, para que se vea siempre sin desplazarse. */
+#modal-cxpn-detail .modal-footer {
+    display: flex; align-items: center; justify-content: flex-end;
+    flex-wrap: wrap; gap: 10px;
+}
+#modal-cxpn-detail .cxpn-emp-pag-slot { margin-right: auto; min-width: 0; }
+/* El texto "1–6 de 23 empleados" reserva su ancho para que los botones no se corran */
+#modal-cxpn-detail .cxpn-emp-pag-slot:empty { display: none; }
+/* El paginador (.cxpn-emp-pag…) es común a las ventanas de Tesorería: está en tcx_modales.css */
+
+@media (max-width: 640px) {
+    /* En celular el paginador ocupa su propia fila del pie, centrado */
+    #modal-cxpn-detail .cxpn-emp-pag-slot { flex-basis: 100%; margin-right: 0; }
+    #modal-cxpn-detail .detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .erp-modal .cxpn-emp-cab { display: none; }
+    .erp-modal .cxpn-emp { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 12px 14px; }
+    .erp-modal .cxpn-emp-quien { grid-column: 1; grid-row: 1; }
+    .erp-modal .cxpn-emp-valor { grid-column: 2; grid-row: 1; }
+    .erp-modal :is(.cxpn-emp-cuenta, .cxpn-emp-resp) { grid-column: 1 / -1; flex-direction: row !important; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
+    /* En celular cada empleado ocupa 3 líneas: también de alto fijo */
+    #modal-cxpn-detail .cxpn-emp:not(.cxpn-emp-cab) { height: 108px; padding: 12px 14px; align-content: start; }
+    #modal-cxpn-detail :is(.cxpn-emp-cuenta, .cxpn-emp-resp) { flex-wrap: nowrap; min-width: 0; }
+}
+
+/* ============================================================
+   (detalle-factura 01-dic) ESTADO DEL ARCHIVO PLANO
+   DESCARGADO (verde) · SIN DESCARGAR (amarillo) · SIN ARCHIVO (gris).
+   Lo pinta badgeArchivo() en la lista de nóminas y en los dos detalles.
+   ============================================================ */
+:is(#mod-cuentasxpagar, .erp-modal) .badge.badge-sm {
+    padding: 1px 8px; gap: 5px; font-size: 10px; vertical-align: 1px;
+}
+:is(#mod-cuentasxpagar, .erp-modal) .badge.badge-sm::before { width: 5px; height: 5px; }
+/* Texto + insignia en la misma línea, sin que la insignia quede sola al partir */
+:is(#mod-cuentasxpagar, .erp-modal) .cxp-archivo-linea { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+#mod-cuentasxpagar .data-table .tcx-sub.cxp-archivo-linea { display: flex; }
+
+/* ============================================================
+   (detalle-factura 01-dic) DETALLE DE FACTURA Y DETALLE DE NÓMINA
+   (01-dic) Las dos ventanas de consulta usan las MISMAS medidas: mismo
+   ancho y alto, aviso de una línea, datos en 4 columnas × 3 filas y lista de
+   4 filas con el paginador en el pie. Así se ven del mismo tamaño.
+   Mismo formato que el detalle de la nómina: datos en 3 columnas, qué sigue,
+   y por cuota su cronograma, archivo plano y respuesta del banco.
+   ============================================================ */
+:is(#modal-detail, #modal-cxpn-detail) .modal-box {
+    width: min(960px, calc(100vw - 32px));
+    max-width: min(960px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+}
+:is(#modal-detail, #modal-cxpn-detail) .modal-header,
+:is(#modal-detail, #modal-cxpn-detail) .modal-footer { flex-shrink: 0; }
+:is(#modal-detail, #modal-cxpn-detail) .modal-header { padding-top: 16px; padding-bottom: 14px; }
+:is(#modal-detail, #modal-cxpn-detail) .modal-footer { padding-top: 12px; padding-bottom: 12px; }
+:is(#modal-detail, #modal-cxpn-detail) .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-top: 14px; padding-bottom: 14px;
+}
+/* ---- (01-dic) VENTANA DE ALTO FIJO, SIN BARRA DE DESPLAZAMIENTO ----
+   Cada bloque mide siempre lo mismo (aviso, datos, lista de 4 cuotas), así la
+   ventana tiene el mismo tamaño con 1 o con 40 cuotas, cargando o con error.
+   Los textos van en una línea; si no caben se cortan con "…" y el texto
+   completo sale al pasar el mouse (title). El scroll del cuerpo queda solo
+   como respaldo para pantallas muy bajas. */
+.cxp-aviso { height: 40px; }                         /* reserva el aviso aunque aún no cargue */
+:is(#modal-detail, #modal-cxpn-detail) .config-hint {
+    box-sizing: border-box; height: 32px; margin: 0; padding: 0 12px;
+    align-items: center; white-space: nowrap; overflow: hidden;
+}
+:is(#modal-detail, #modal-cxpn-detail) .config-hint i { margin-top: 0; }
+:is(#modal-detail, #modal-cxpn-detail) .config-hint span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* Datos: 4 columnas × 3 filas, tarjetas de alto fijo */
+:is(#modal-detail, #modal-cxpn-detail) .detail-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px 12px;
+    margin-bottom: 10px;
+}
+:is(#modal-detail, #modal-cxpn-detail) .detail-item { box-sizing: border-box; height: 50px; padding: 6px 12px; gap: 1px; }
+:is(#modal-detail, #modal-cxpn-detail) .detail-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(#modal-detail, #modal-cxpn-detail) .detail-value {
+    display: block; height: 24px; line-height: 24px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal;
+}
+:is(#modal-detail, #modal-cxpn-detail) .detail-value .badge { vertical-align: middle; line-height: 1.4; }
+:is(#modal-detail, #modal-cxpn-detail) .detail-value .oc-tag { vertical-align: middle; line-height: 1.4; }
+/* Doble ancho: proveedor (fila 1) y archivo plano (fila 3, lleva insignia) */
+:is(#modal-detail, #modal-cxpn-detail) .detail-grid .cxp-dato-ancho { grid-column: span 2; }
+:is(#modal-detail, #modal-cxpn-detail) .detail-value .cxp-dato-linea { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; height: 24px; min-width: 0; }
+:is(#modal-detail, #modal-cxpn-detail) .detail-value .cxp-dato-corta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(#modal-detail, #modal-cxpn-detail) .detail-value .cxp-dato-linea .badge { flex-shrink: 0; }
+:is(#modal-detail, #modal-cxpn-detail) .cxp-dato-mas {
+    flex-shrink: 0; padding: 0 7px; border-radius: 999px; line-height: 18px;
+    background: var(--erp-subtle-2); color: var(--erp-sub); font-size: 11px; font-weight: 700;
+}
+:is(#modal-detail, #modal-cxpn-detail) .cxp-dato-cargando { color: var(--erp-muted); font-weight: 500; }
+:is(#modal-detail, #modal-cxpn-detail) .detail-subheading { margin: 0 0 6px; padding-bottom: 0; border-bottom: 0; }
+
+/* Lista de cuotas: encabezado + 4 filas, alto fijo también mientras carga o si hay error */
+.cxp-lista-fija { box-sizing: border-box; height: 222px; }   /* encabezado + 4 filas de 48px */
+.cxp-lista-fija > .empty-state,
+.cxp-lista-fija > .tcx-lista-msg {
+    box-sizing: border-box; height: 100%; margin: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid var(--erp-line); border-radius: 14px;
+}
+.cxp-lista-fija > .empty-state i { font-size: 22px; color: var(--erp-line-strong); }
+.cxp-lista-fija > .empty-state p { margin: 0; font-size: 12px; color: var(--erp-muted); }
+
+/* Lista de cuotas: Cuota | Cronograma | Archivo plano | Estado | Valor */
+.erp-modal .cxp-cuotas-lista {
+    --cxp-cuota-cols: minmax(96px, .8fr) minmax(0, 1.2fr) minmax(0, 1.3fr) minmax(0, 1.2fr) minmax(110px, auto);
+    border: 1px solid var(--erp-line); border-radius: 14px;
+    overflow: hidden;
+    overflow: clip;
+}
+.erp-modal .cxp-cuota {
+    display: grid; grid-template-columns: var(--cxp-cuota-cols); align-items: center; gap: 14px;
+    padding: 9px 16px; border-bottom: 1px solid var(--erp-line);
+}
+.erp-modal .cxp-cuota:last-child { border-bottom: 0; }
+.erp-modal .cxp-cuota.rechazada { box-shadow: inset 4px 0 0 var(--erp-danger-strong); }
+.erp-modal .cxp-cuota-cab {
+    position: sticky; top: 0; z-index: 1;
+    padding-top: 7px; padding-bottom: 7px; background: var(--erp-subtle);
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+.erp-modal .cxp-cuota-cab .der { text-align: right; }
+.erp-modal .cxp-cuota > span { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.erp-modal .cxp-cuota b {
+    max-width: 100%; font-size: 12.5px; font-weight: 700; line-height: 1.35; color: var(--erp-text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.erp-modal .cxp-cuota-num b { font-size: 13px; color: var(--erp-strong); }
+.erp-modal .cxp-cuota small { max-width: 100%; font-size: 11.5px; line-height: 1.4; color: var(--erp-muted); font-variant-numeric: tabular-nums; }
+.erp-modal .cxp-cuota small.cxp-cuota-motivo { color: var(--erp-danger-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.erp-modal .cxp-cuota-valor {
+    align-items: flex-end !important; font-size: 14px; font-weight: 800; color: var(--erp-strong);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+    :is(#modal-detail, #modal-cxpn-detail) .detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    :is(#modal-detail, #modal-cxpn-detail) .detail-grid .cxp-dato-ancho { grid-column: 1 / -1; }
+    .cxp-aviso { height: auto; margin-bottom: 10px; }
+    :is(#modal-detail, #modal-cxpn-detail) .config-hint { height: auto; padding: 8px 12px; white-space: normal; }
+    .cxp-lista-fija { height: auto; min-height: 180px; }
+    /* En celular la ventana se desplaza de todos modos: las tarjetas crecen si hace falta */
+    :is(#modal-detail, #modal-cxpn-detail) .detail-item { height: auto; min-height: 50px; }
+    :is(#modal-detail, #modal-cxpn-detail) .detail-value { height: auto; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+    /* En celular cada cuota es una tarjeta: número y valor arriba, el resto debajo con su etiqueta */
+    .erp-modal .cxp-cuota-cab { display: none; }
+    .erp-modal .cxp-cuota { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 12px 14px; }
+    .erp-modal .cxp-cuota-num   { grid-column: 1; grid-row: 1; }
+    .erp-modal .cxp-cuota-valor { grid-column: 2; grid-row: 1; }
+    .erp-modal .cxp-cuota > span[data-label]:not(.cxp-cuota-valor) {
+        grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 6px;
+    }
+    .erp-modal .cxp-cuota > span[data-label]:not(.cxp-cuota-valor)::before {
+        content: attr(data-label) ':'; font-size: 10px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--erp-muted);
+    }
+}
+
+/* ---- (detalle-factura 01-dic) Paginador de cuotas (6 por página) ----
+   Igual que el de los empleados de la nómina: vive en el pie de la ventana, a
+   la izquierda del botón, y usa las mismas clases (.cxpn-emp-pag...). */
+:is(#modal-detail, #modal-cxpn-detail) .modal-footer {
+    display: flex; align-items: center; justify-content: flex-end;
+    flex-wrap: wrap; gap: 10px;
+}
+:is(#modal-detail, #modal-cxpn-detail) .cxpn-emp-pag-slot { margin-right: auto; min-width: 0; }
+:is(#modal-detail, #modal-cxpn-detail) .cxpn-emp-pag-slot:empty { display: none; }
+
+/* Filas de cuotas de ALTO FIJO (con o sin motivo de rechazo) y la última página
+   completada con filas vacías (.cxp-cuota-vacia): la ventana no cambia de
+   tamaño al pasar de página. Los textos van en una línea y se cortan con "…". */
+:is(#modal-detail, #modal-cxpn-detail) .cxp-cuota:not(.cxp-cuota-cab) {
+    box-sizing: border-box;
+    height: 48px;
+    padding-top: 5px; padding-bottom: 5px;
+    overflow: hidden;
+}
+:is(#modal-detail, #modal-cxpn-detail) .cxp-cuota small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(#modal-detail, #modal-cxpn-detail) .cxp-cuota .badge { padding-top: 2px; padding-bottom: 2px; }
+
+@media (max-width: 640px) {
+    /* En celular el paginador ocupa su propia fila del pie, centrado */
+    :is(#modal-detail, #modal-cxpn-detail) .cxpn-emp-pag-slot { flex-basis: 100%; margin-right: 0; }
+    /* Cada cuota es una tarjeta de 4 líneas: también de alto fijo */
+    :is(#modal-detail, #modal-cxpn-detail) .cxp-cuota:not(.cxp-cuota-cab) { height: 128px; padding: 12px 14px; align-content: start; }
+    :is(#modal-detail, #modal-cxpn-detail) .cxp-cuota > span[data-label]:not(.cxp-cuota-valor) { flex-wrap: nowrap; min-width: 0; }
+}
+@media (max-width: 640px) {
+    /* Cada dato de la tarjeta en una sola línea: la etiqueta no se parte, el
+       nombre se corta con "…" y la insignia del archivo siempre se ve */
+    :is(#modal-detail, #modal-cxpn-detail) .cxp-cuota > span[data-label]::before { white-space: nowrap; flex-shrink: 0; }
+    :is(#modal-detail, #modal-cxpn-detail) .cxp-cuota > span[data-label] > b { flex: 0 1 auto; min-width: 0; }
+    :is(#modal-detail, #modal-cxpn-detail) .cxp-cuota > span[data-label] > small { flex: 0 1 auto; min-width: 0; }
+    :is(#modal-detail, #modal-cxpn-detail) .cxp-cuota .cxp-archivo-linea { flex: 0 0 auto !important; flex-wrap: nowrap; }
+}
+
+/* ---- (01-dic) Empleados de la nómina: mismas filas que las cuotas (alto 48px) ---- */
+#modal-cxpn-detail .cxpn-emp:not(.cxpn-emp-cab) { height: 48px; padding-top: 5px; padding-bottom: 5px; }
+#modal-cxpn-detail .cxpn-emp-lista > .cxpn-emp-cab { padding-top: 7px; padding-bottom: 7px; }
+@media (max-width: 640px) {
+    #modal-cxpn-detail .cxpn-emp:not(.cxpn-emp-cab) { height: 108px; padding: 12px 14px; }
+}
+
+/* ============================================================
+   (01-dic) SELECCIONAR ORDEN DE COMPRA: TAMAÑO FIJO Y PAGINACIÓN
+   La ventana mide siempre lo mismo (960px de ancho, como los detalles), haya 1 o 200 órdenes, con o sin
+   filtros: ancho fijo, la lista muestra 5 filas de alto fijo y el
+   paginador (el mismo de los detalles) va en el pie. El aviso del
+   proveedor siempre ocupa su línea y «Limpiar» guarda su lugar.
+   ============================================================ */
+#modal-oc .modal-box {
+    /* (01-dic) 960px, igual que los detalles de factura y nómina: así el
+       paginador y los dos botones caben en una sola línea del pie */
+    width: min(960px, calc(100vw - 32px));
+    max-width: min(960px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+}
+#modal-oc .modal-header,
+#modal-oc .modal-footer { flex-shrink: 0; }
+#modal-oc .modal-body {
+    flex: 1 1 auto; min-height: 0;
+    overflow-y: auto;               /* respaldo solo para pantallas muy bajas */
+    overscroll-behavior: contain;
+}
+
+/* Aviso del proveedor (izquierda) y cantidad de órdenes (derecha): una línea fija */
+#modal-oc .oc-hint-row {
+    display: flex; align-items: center; gap: 12px;
+    height: 18px; margin: -4px 0 10px;
+}
+#modal-oc .oc-prov-hint {
+    flex: 1 1 auto; min-width: 0; margin: 0; line-height: 18px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#modal-oc .oc-hint-row .filter-info {
+    flex-shrink: 0; white-space: nowrap;
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px;
+    color: var(--erp-sub);
+}
+/* La fila de fechas y modalidad ya no lleva «Limpiar» ni el contador: cabe en una línea */
+#modal-oc .oc-filter-bar-sec { flex-wrap: nowrap; }
+
+/* Lista: igual que las de cuotas y empleados — recuadro, encabezado y filas
+   separadas por líneas. Encabezado + 5 filas de 54px: no crece ni se encoge. */
+#modal-oc .oc-list {
+    box-sizing: border-box;
+    height: calc(28px + 5 * 54px + 2px);
+    max-height: none;
+    overflow: hidden;
+    overflow: clip;
+    padding: 0;
+    margin-top: 0;
+    border: 1px solid var(--erp-line);
+    border-radius: 14px;
+}
+#modal-oc .oc-row {
+    box-sizing: border-box; height: 54px; padding: 0 16px;
+    border-radius: 0;
+    border-bottom: 1px solid var(--erp-line);
+}
+#modal-oc .oc-row:last-child { border-bottom: 0; }
+#modal-oc .oc-row.sel { box-shadow: inset 4px 0 0 var(--erp-primary); }
+#modal-oc .oc-row-cab {
+    height: 28px; cursor: default;
+    background: var(--erp-subtle);
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+#modal-oc .oc-row-cab:hover { background: var(--erp-subtle); }
+#modal-oc .oc-row-cab > span:first-child { width: 15px; }     /* columna del círculo de selección */
+#modal-oc .oc-row-cab .der { text-align: right; }
+#modal-oc .oc-row-vacia { cursor: default; }
+#modal-oc .oc-row-vacia:hover { background: none; }
+#modal-oc .oc-row-info { gap: 2px; }
+#modal-oc .oc-row-num,
+#modal-oc .oc-row-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#modal-oc .oc-vacio {
+    height: 100%; margin: 0; padding: 0 12px;
+    display: flex; align-items: center; justify-content: center;
+}
+
+/* Pie: paginador a la izquierda, botones a la derecha (igual que los detalles) */
+#modal-oc .modal-footer {
+    display: flex; align-items: center; justify-content: flex-end;
+    flex-wrap: wrap; gap: 10px;
+}
+#modal-oc .cxpn-emp-pag-slot { margin-right: auto; min-width: 0; }
+/* Cancelar y Usar esta orden: un solo grupo que nunca se parte */
+#modal-oc .oc-footer-btns { display: flex; align-items: center; gap: 10px; flex-shrink: 0; margin-left: auto; }
+#modal-oc .oc-footer-btns .btn { white-space: nowrap; }
+#modal-oc .cxpn-emp-pag-slot:empty { display: none; }
+
+@media (max-width: 640px) {
+    #modal-oc .oc-filter-bar-sec { flex-wrap: wrap; }
+    #modal-oc .cxpn-emp-pag-slot { flex-basis: 100%; margin-right: 0; }
+    /* «Limpiar» al lado del selector de proveedor (no en una línea propia) */
+    #modal-oc .oc-filter-bar .search-wrapper { flex: 1 1 100%; min-width: 0; }
+    #modal-oc .oc-filter-bar > .form-input { flex: 1 1 0; min-width: 0; }
+    /* En celular la ventana se desplaza de todos modos: cada orden ocupa dos
+       líneas (nombre arriba, fecha y valor abajo) para que el nombre se lea */
+    #modal-oc .oc-list { height: auto; min-height: 200px; }
+    #modal-oc .oc-row-vacia { display: none; }
+    #modal-oc .oc-row-cab { display: none; }   /* como en las otras listas, sin encabezado en celular */
+    #modal-oc .oc-row { height: auto; min-height: 54px; padding: 8px 12px; grid-template-columns: auto minmax(0, 1fr); row-gap: 2px; }
+    #modal-oc .oc-row-valor { grid-column: 2; font-size: 12px; }
+}
+

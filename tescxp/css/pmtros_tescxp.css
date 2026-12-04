@@ -227,116 +227,7 @@
   color: var(--erp-sub); margin-bottom: 10px;
 }
 
-/* ---------- LÍNEA DE LA SEMANA ---------- */
-#mod-pmtros-tescxp .week-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
-  gap: 12px;
-  background: var(--erp-subtle);
-  border: 1.5px solid var(--erp-line);
-  border-radius: 12px;
-  padding: 20px;
-  margin-bottom: 18px;
-}
-
-/* Cabecera con etiqueta + contador "x de 3" */
-#mod-pmtros-tescxp .week-head {
-  display: flex; align-items: baseline; justify-content: space-between;
-  gap: 12px; margin-bottom: 10px;
-}
-
-#mod-pmtros-tescxp .week-head .pmt-fl { margin-bottom: 0; }
-
-#mod-pmtros-tescxp .week-count {
-  font-size: 11px; font-weight: 700;
-  color: var(--erp-muted);
-  background: var(--erp-subtle-2);
-  padding: 3px 10px; border-radius: 30px;
-  transition: background .2s ease, color .2s ease;
-}
-
-#mod-pmtros-tescxp .week-count.complete {
-  background: color-mix(in srgb, var(--pc-primary) 10%, var(--erp-surface));
-  color: var(--pc-primary);
-}
-
-#mod-pmtros-tescxp .week-day {
-  /* reset de <button> */
-  font: inherit;
-  color: inherit;
-  margin: 0;
-  -webkit-appearance: none;
-  appearance: none;
-  cursor: pointer;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-
-  background: var(--erp-surface);
-  border: 1.5px solid var(--erp-line);
-  border-radius: 12px;
-  padding: 16px 6px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  transition: border-color .2s ease, box-shadow .2s ease, transform .15s ease, opacity .2s ease;
-}
-
-#mod-pmtros-tescxp .week-day:hover {
-  border-color: color-mix(in srgb, var(--pc-primary) 45%, var(--erp-surface));
-  transform: translateY(-2px);
-}
-
-#mod-pmtros-tescxp .week-day:hover .week-day-letter {
-  background: color-mix(in srgb, var(--pc-primary) 10%, var(--erp-surface));
-  color: var(--pc-primary);
-}
-
-#mod-pmtros-tescxp .week-day:active { transform: translateY(0) scale(.97); }
-
-#mod-pmtros-tescxp .week-day:focus-visible {
-  outline: 2px solid var(--pc-primary);
-  outline-offset: 2px;
-}
-
-/* Con 3 días ya elegidos, los demás se atenúan para indicar el límite */
-#mod-pmtros-tescxp .week-strip.full .week-day:not(.active) { opacity: .55; }
-#mod-pmtros-tescxp .week-strip.full .week-day:not(.active):hover { opacity: .8; }
-
-#mod-pmtros-tescxp .week-day-letter {
-  width: 38px; height: 38px;
-  border-radius: 50%;
-  background: var(--erp-subtle-2);
-  color: var(--erp-muted);
-  display: flex; align-items: center; justify-content: center;
-  font-weight: 800; font-size: 16px;
-  transition: background .2s ease, color .2s ease;
-}
-
-#mod-pmtros-tescxp .week-day-name {
-  font-size: 10px;
-  color: var(--erp-muted);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: .5px;
-}
-
-#mod-pmtros-tescxp .week-day.active {
-  border-color: var(--pc-primary);
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--pc-primary) 12%, transparent);
-}
-
-#mod-pmtros-tescxp .week-day.active .week-day-letter {
-  background: var(--pc-primary);
-  color: var(--pc-accent);
-}
-
-#mod-pmtros-tescxp .week-day.active .week-day-name { color: var(--pc-primary); }
-
-#mod-pmtros-tescxp .week-day.active:hover .week-day-letter {
-  background: var(--pc-primary);
-  color: var(--pc-accent);
-}
+/* ---------- DÍAS DE PAGO: ver «(01-dic) FILAS DE CONFIGURACIÓN» más abajo ---------- */
 
 #mod-pmtros-tescxp #err-dias { margin-top: 0; }
 
@@ -471,6 +362,176 @@
 }
 
 /* ============================================================
+   (01-dic) DÍAS PROGRAMADOS — tarjeta de resumen
+   Mini semana (L M M J V S) con los días elegidos encendidos, los nombres
+   y el próximo día en que se puede programar un pago.
+   ============================================================ */
+#mod-pmtros-tescxp .pmt-cc-week {
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px;
+  margin-bottom: 10px;
+}
+#mod-pmtros-tescxp .pmt-cc-week-day {
+  height: 30px; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 800;
+  color: color-mix(in srgb, var(--erp-surface) 40%, transparent);
+  background: color-mix(in srgb, var(--erp-surface) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--erp-surface) 10%, transparent);
+  transition: background .2s ease, color .2s ease, border-color .2s ease;
+}
+#mod-pmtros-tescxp .pmt-cc-week-day.on {
+  background: var(--pc-accent);
+  border-color: var(--pc-accent);
+  color: var(--pc-primary);
+}
+#mod-pmtros-tescxp .pmt-cc-next:empty { display: none; }
+#mod-pmtros-tescxp .pmt-cc-next {
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--erp-surface) 10%, transparent);
+  font-size: 12px; color: color-mix(in srgb, var(--erp-surface) 75%, transparent);
+}
+#mod-pmtros-tescxp .pmt-cc-next i { color: var(--pc-accent); font-size: 13px; }
+#mod-pmtros-tescxp .pmt-cc-next b { color: var(--pc-text); font-weight: 700; }
+
+/* ============================================================
+   (01-dic) VERSIÓN COMPACTA — la página entra sin scroll
+   ============================================================ */
+#mod-pmtros-tescxp .module-header { margin-bottom: 20px; }
+#mod-pmtros-tescxp .pmt-cfg-header { margin-bottom: 12px; }
+/* Tarjeta de resumen más compacta */
+#mod-pmtros-tescxp .pmt-cc-top { padding-top: 14px; }
+#mod-pmtros-tescxp .pmt-cc-body { padding: 14px 20px 18px; }
+#mod-pmtros-tescxp .pmt-cc-name { margin-bottom: 16px; }
+#mod-pmtros-tescxp .pmt-cc-stats { gap: 10px; }
+#mod-pmtros-tescxp .pmt-cc-stat { padding: 12px 14px; }
+#mod-pmtros-tescxp .pmt-cc-stat-label { margin-bottom: 6px; }
+#mod-pmtros-tescxp .pmt-cc-week { margin-bottom: 8px; }
+#mod-pmtros-tescxp .pmt-cc-week-day { height: 26px; }
+#mod-pmtros-tescxp .pmt-cc-next { margin-top: 8px; padding-top: 8px; }
+#mod-pmtros-tescxp .pmt-cc-foot { padding: 12px 20px; }
+
+#mod-pmtros-tescxp .pmt-body { padding: 22px 24px; }
+#mod-pmtros-tescxp .pmt-fg { margin-bottom: 20px; }
+#mod-pmtros-tescxp .field-hint { margin-top: 6px; }
+
+/* ============================================================
+   (01-dic) DÍAS DE PAGO + CALENDARIO DE LAS PRÓXIMAS 2 SEMANAS
+   Un solo recuadro: arriba las fichas de los días (como siempre) y debajo
+   el calendario, con las mismas 6 columnas (lunes a sábado), de modo que
+   cada fecha queda justo debajo de su día.
+   ============================================================ */
+#mod-pmtros-tescxp .week-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; margin-bottom: 10px;
+}
+#mod-pmtros-tescxp .week-head .pmt-fl { margin-bottom: 0; }
+#mod-pmtros-tescxp .week-count {
+  font-size: 11px; font-weight: 700; cursor: help;
+  color: var(--erp-muted); background: var(--erp-subtle-2);
+  padding: 3px 10px; border-radius: 30px;
+  transition: background .2s ease, color .2s ease;
+}
+#mod-pmtros-tescxp .week-count.complete {
+  background: color-mix(in srgb, var(--pc-primary) 10%, var(--erp-surface));
+  color: var(--pc-primary);
+}
+
+#mod-pmtros-tescxp .week-box {
+  background: var(--erp-subtle);
+  border: 1.5px solid var(--erp-line);
+  border-radius: 12px;
+  padding: 10px;
+}
+
+/* Fichas de los días (letra en círculo + nombre) */
+#mod-pmtros-tescxp .week-strip,
+#mod-pmtros-tescxp .pmt-cal-grid {
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px;
+}
+#mod-pmtros-tescxp .week-day {
+  font: inherit; color: inherit; margin: 0;
+  -webkit-appearance: none; appearance: none;
+  cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent;
+  background: var(--erp-surface);
+  border: 1.5px solid var(--erp-line);
+  border-radius: 12px;
+  padding: 9px 4px;
+  display: flex; flex-direction: column; align-items: center; gap: 5px;
+  transition: border-color .2s ease, box-shadow .2s ease, transform .15s ease, opacity .2s ease;
+}
+#mod-pmtros-tescxp .week-day:hover { border-color: color-mix(in srgb, var(--pc-primary) 45%, var(--erp-surface)); transform: translateY(-1px); }
+#mod-pmtros-tescxp .week-day:hover .week-day-letter { background: color-mix(in srgb, var(--pc-primary) 10%, var(--erp-surface)); color: var(--pc-primary); }
+#mod-pmtros-tescxp .week-day:active { transform: translateY(0) scale(.97); }
+#mod-pmtros-tescxp .week-day:focus-visible { outline: 2px solid var(--pc-primary); outline-offset: 2px; }
+#mod-pmtros-tescxp .week-strip.full .week-day:not(.active) { opacity: .55; }
+#mod-pmtros-tescxp .week-strip.full .week-day:not(.active):hover { opacity: .8; }
+#mod-pmtros-tescxp .week-day-letter {
+  width: 30px; height: 30px; border-radius: 50%;
+  background: var(--erp-subtle-2); color: var(--erp-muted);
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 800; font-size: 14px;
+  transition: background .2s ease, color .2s ease;
+}
+#mod-pmtros-tescxp .week-day-name { font-size: 10px; color: var(--erp-muted); font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
+#mod-pmtros-tescxp .week-day.active { border-color: var(--pc-primary); box-shadow: 0 4px 12px color-mix(in srgb, var(--pc-primary) 12%, transparent); }
+#mod-pmtros-tescxp .week-day.active .week-day-letter,
+#mod-pmtros-tescxp .week-day.active:hover .week-day-letter { background: var(--pc-primary); color: var(--pc-accent); }
+#mod-pmtros-tescxp .week-day.active .week-day-name { color: var(--pc-primary); }
+
+/* Calendario */
+#mod-pmtros-tescxp .pmt-cal {
+  margin-top: 10px; padding-top: 8px;
+  border-top: 1px dashed var(--erp-line-strong);
+}
+#mod-pmtros-tescxp .pmt-cal-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-bottom: 6px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--erp-sub);
+}
+#mod-pmtros-tescxp .pmt-cal-ley { display: inline-flex; gap: 12px; text-transform: none; letter-spacing: 0; font-weight: 600; color: var(--erp-muted); }
+#mod-pmtros-tescxp .pmt-cal-ley .ley { display: inline-flex; align-items: center; gap: 5px; }
+#mod-pmtros-tescxp .pmt-cal-ley .ley::before { content: ''; width: 10px; height: 10px; border-radius: 3px; }
+#mod-pmtros-tescxp .pmt-cal-ley .ley.pago::before    { background: var(--pc-primary); }
+#mod-pmtros-tescxp .pmt-cal-ley .ley.festivo::before { background: var(--erp-danger); }
+#mod-pmtros-tescxp .pmt-cal-grid { row-gap: 6px; }
+#mod-pmtros-tescxp .pmt-cal-dia {
+  position: relative;
+  height: 28px; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center; gap: 3px;
+  font-size: 11.5px; color: var(--erp-muted); white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#mod-pmtros-tescxp .pmt-cal-dia b { font-size: 13px; font-weight: 700; }
+#mod-pmtros-tescxp .pmt-cal-dia small {
+  position: absolute; top: -6px; left: 50%; transform: translateX(-50%);
+  padding: 0 5px; border-radius: 999px; line-height: 12px;
+  font-size: 8.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .3px;
+  background: var(--erp-strong); color: var(--erp-surface);
+}
+#mod-pmtros-tescxp .pmt-cal-dia.pasado { opacity: .4; text-decoration: line-through; }
+#mod-pmtros-tescxp .pmt-cal-dia.pago { background: var(--pc-primary); color: color-mix(in srgb, var(--erp-surface) 85%, transparent); }
+#mod-pmtros-tescxp .pmt-cal-dia.pago b { color: var(--erp-surface); }
+#mod-pmtros-tescxp .pmt-cal-dia.festivo {
+  background: var(--erp-danger-bg); color: var(--erp-danger-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface));
+}
+#mod-pmtros-tescxp .pmt-cal-dia.festivo b { text-decoration: line-through; }
+#mod-pmtros-tescxp .pmt-cal-dia.festivo i { font-size: 9px; }
+#mod-pmtros-tescxp .pmt-cal-dia.festivo-libre { color: var(--erp-danger-ink); opacity: .7; }
+#mod-pmtros-tescxp .pmt-cal-dia.hoy:not(.pago):not(.festivo) { box-shadow: inset 0 0 0 1.5px var(--erp-line-strong); }
+
+/* Nota bajo el recuadro (festivo en día de pago, días que faltan…) */
+#mod-pmtros-tescxp .pmt-proximas-nota { margin: 8px 0 0; font-size: 11.5px; line-height: 1.4; color: var(--erp-muted); }
+#mod-pmtros-tescxp .pmt-proximas-nota:empty { display: none; }
+#mod-pmtros-tescxp .pmt-proximas-nota.aviso { display: flex; align-items: flex-start; gap: 6px; color: var(--erp-danger-ink); }
+#mod-pmtros-tescxp .pmt-proximas-nota.aviso i { font-size: 10px; margin-top: 3px; flex-shrink: 0; }
+#mod-pmtros-tescxp #err-dias.visible { margin-top: 8px; }
+
+/* Monto con puntos de miles */
+#mod-pmtros-tescxp .input-money { max-width: 280px; }
+
+/* ============================================================
    RESPONSIVE
    ============================================================ */
 @media (max-width: 900px) {
@@ -481,8 +542,14 @@
 
 @media (max-width: 768px) {
   #mod-pmtros-tescxp .module-header-text h1 { font-size: 26px; }
-  #mod-pmtros-tescxp .pmt-body { padding: 20px; }
+  #mod-pmtros-tescxp .pmt-body { padding: 18px; }
+  /* 6 columnas también en celular (el calendario va alineado con los días): solo la letra */
+  #mod-pmtros-tescxp .week-box { padding: 8px; }
+  #mod-pmtros-tescxp .week-strip, #mod-pmtros-tescxp .pmt-cal-grid { gap: 5px; }
+  #mod-pmtros-tescxp .week-day-name { display: none; }
+  #mod-pmtros-tescxp .pmt-cal-dia { flex-direction: column; gap: 0; height: 34px; font-size: 9.5px; line-height: 1.1; }
+  #mod-pmtros-tescxp .pmt-cal-dia i { display: none; }
+  #mod-pmtros-tescxp .pmt-cal-ley { display: none; }
   #mod-pmtros-tescxp .pmt-form-footer { padding: 16px 20px; flex-wrap: wrap; }
   #mod-pmtros-tescxp .pmt-chg-ind { flex-basis: 100%; margin-right: 0; margin-bottom: 6px; }
-  #mod-pmtros-tescxp .week-strip { padding: 14px; }
 }

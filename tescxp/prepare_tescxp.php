@@ -20,7 +20,9 @@
  *  10.  tab_codigos_respuesta_banco                             (Tabla 14)
  *  11.  tab_pagos_cxp                                           (Tabla 15)
  *  12.  tab_bancos  (catálogo compartido con otros módulos)
- *  13.  Nómina: tab_det_archivo_nomina / tab_pagos_nomina     (Tablas 14 y 17)
+ *  13.  Nómina: cuentas por pagar de nómina (tab_enc_cxp_nomina /
+ *       tab_det_cxp_nomina), su programación (tab_det_cronopagos_nomina),
+ *       tab_det_archivo_nomina / tab_pagos_nomina      (Tablas 11.1-11.3, 12 y 16)
  *  14.  Inversiones: tab_det_archivo_inversion / tab_pagos_inversion (Tablas 18 y 19)
  *  15.  Consultas que estaban escritas en las páginas (22-nov-2026)
  *
@@ -73,6 +75,9 @@
  *  6) migracion_nomina_tescxp.sql  SOLO en una base que ya está en uso, UNA vez
  *     y ANTES de 2) a 5): agrega las columnas de nómina (tab_nomina y
  *     tab_enc_archivo_plano) y crea las tablas 16 y 17.
+ *  7) migracion_cxp_nomina_tescxp.sql  (cxp-nomina 30-nov) SOLO en una base
+ *     que ya está en uso, ANTES de 2) a 5): crea las cuentas por pagar de
+ *     nómina y su programación en cronogramas.
  *  Cada archivo de funciones empieza borrando las versiones viejas que
  *  cambiaron de parámetros (archivo plano, pagos) o que ya no existen
  *  (motivos de rechazo).
@@ -98,6 +103,7 @@
  */
 
 require_once('config.php');
+require_once __DIR__ . '/../../../lib/erp_lib.php';   // Librería común del ERP (erpadso/lib/)
 
 try {
     $pdo = getDBConnection();
@@ -569,6 +575,19 @@ try {
         )"
     );
 
+    // ---- ¿EL USUARIO ES EL LÍDER DE TESORERÍA? ----
+    // Igual que Gestión Humana: responsable del área que dirige el módulo
+    // (tab_areas.id_responsable + tab_area_modulo) o administrador.
+    // Solo él entra a Archivo plano, Historial de pagos y Bancos por
+    // proveedor (ver acceso_tesoreria.php).
+    // Devuelve una fila (1) solo si puede entrar, igual que Gestión Humana
+    // ($wp_br_es_lider_gh): un booleano de PostgreSQL puede llegar como 't'/'f'
+    // (texto) y en PHP (bool)'f' es VERDADERO; con "SELECT 1 WHERE ..." el que
+    // no es líder no recibe ninguna fila y fetchColumn() devuelve false.
+    $es_lider_tesoreria = $pdo->prepare(
+        "SELECT 1 WHERE fun_es_lider_tesoreria(CAST(:wid_usuario AS VARCHAR))"
+    );
+
     // ---- DELETE — fun_delete_bancoxprov (2 params) — borrado lógico ----
     // Siempre lógico: tab_det_archivo_plano tiene FK a (id_proveedor, cta_proveedor).
     $del_bancoxprov = $pdo->prepare(
@@ -692,20 +711,88 @@ try {
     );
 
     // ---- CUOTAS DE UNA FACTURA (las genera trg_generar_cuotas_factura) ----
+    // (detalle-factura 01-dic) Además de la cuota, trae dónde va en el flujo,
+    // igual que el detalle de la nómina:
+    //   - el ÚLTIMO cronograma en que se programó (una cuota rechazada se
+    //     vuelve a programar en otro cronograma: manda el más reciente),
+    //   - el archivo plano de ese cronograma y si ya se descargó,
+    //   - la respuesta del banco a ese intento (con el motivo si la rechazó),
+    //   - cuántas veces la ha rechazado el banco en total.
     $list_cuotasxfactura = $pdo->prepare(
-        "SELECT  id_factura,
-                 id_cuota,
-                 fec_vencimiento,
-                 val_cuota,
-                 ind_pagada
-           FROM  tab_cuotasxfactura
-          WHERE  id_factura = :wid_factura
-          ORDER BY id_cuota"
+        "SELECT  c.id_factura,
+                 c.id_cuota,
+                 c.fec_vencimiento,
+                 c.val_cuota,
+                 c.ind_pagada,
+                 u.id_cronograma,
+                 u.nom_cronograma,
+                 u.fec_programacion,
+                 u.id_archivo_plano,
+                 u.nom_archivo,
+                 u.archivo_generado,
+                 u.fec_generacion,
+                 u.estado_pago,
+                 u.fec_pago,
+                 u.id_codigo,
+                 u.des_motivo,
+                 COALESCE(r.cant_rechazos, 0)                      AS cant_rechazos
+           FROM  tab_cuotasxfactura c
+           LEFT JOIN LATERAL (
+                 SELECT dc.id_cronograma,
+                        ec.nom_cronograma,
+                        ec.fec_programacion,
+                        ap.id_archivo_plano,
+                        ap.nom_archivo,
+                        ap.ind_generado                            AS archivo_generado,
+                        ap.fec_generacion,
+                        pg.estado_pago,
+                        pg.fec_pago,
+                        pg.id_codigo,
+                        pg.des_motivo
+                   FROM tab_det_cronopagos dc
+                   JOIN tab_enc_cronopagos ec ON ec.id_cronograma = dc.id_cronograma
+                   LEFT JOIN LATERAL (
+                        SELECT a.id_archivo_plano, a.nom_archivo, a.ind_generado, a.fec_generacion
+                          FROM tab_det_archivo_plano da
+                          JOIN tab_enc_archivo_plano a ON a.id_archivo_plano = da.id_archivo_plano
+                         WHERE da.id_cronograma = dc.id_cronograma
+                           AND da.id_factura    = dc.id_factura
+                           AND da.id_cuota      = dc.id_cuota
+                         ORDER BY a.id_archivo_plano DESC
+                         LIMIT 1
+                   ) ap ON TRUE
+                   LEFT JOIN LATERAL (
+                        SELECT p.estado_pago, p.fec_pago, p.id_codigo, cr.des_motivo
+                          FROM tab_pagos_cxp p
+                          LEFT JOIN tab_codigos_respuesta_banco cr ON cr.id_codigo = p.id_codigo
+                                                                  AND cr.id_banco  = p.id_banco
+                         WHERE p.id_factura    = dc.id_factura
+                           AND p.id_cuota      = dc.id_cuota
+                           AND p.id_cronograma = dc.id_cronograma
+                         ORDER BY p.id_pago DESC
+                         LIMIT 1
+                   ) pg ON TRUE
+                  WHERE dc.id_factura   = c.id_factura
+                    AND dc.id_cuota     = c.id_cuota
+                    AND ec.ind_borrado  = FALSE
+                  ORDER BY dc.id_cronograma DESC
+                  LIMIT 1
+           ) u ON TRUE
+           LEFT JOIN LATERAL (
+                 SELECT COUNT(*) AS cant_rechazos
+                   FROM tab_pagos_cxp p
+                  WHERE p.id_factura  = c.id_factura
+                    AND p.id_cuota    = c.id_cuota
+                    AND p.estado_pago = 3
+           ) r ON TRUE
+          WHERE  c.id_factura = :wid_factura
+          ORDER BY c.id_cuota"
     );
 
     // ---- INSERT — fun_insert_cuentasxpagar (7 params) ----
     // >>> CAMBIA (comentario): son 7 parámetros, no 6.
-    // id_factura, id_proveedor, id_ordencompra (NULL si no hay OC),
+    // id_factura, id_proveedor, id_ordencompra (OBLIGATORIA desde 04-dic-2026:
+    // toda factura viene de una orden de compra aprobada),
     // fec_emision, fec_vencimiento, val_factura, num_cuotas
     // (val_saldo y las cuotas los ponen los triggers 3.1 y 4.1.
     //  La factura no se actualiza ni se borra.)
@@ -765,8 +852,67 @@ try {
                                       WHERE p.id_cronograma = d.id_cronograma
                                         AND p.id_factura    = d.id_factura
                                         AND p.id_cuota      = d.id_cuota
-                                        AND p.estado_pago   = 2))  AS cant_rechazadas
+                                        AND p.estado_pago   = 2))  AS cant_rechazadas,
+                 -- Proveedores distintos a los que paga el cronograma
+                 (SELECT COUNT(DISTINCT c.id_proveedor)
+                    FROM tab_det_cronopagos d
+                    JOIN tab_cuentasxpagar  c ON c.id_factura = d.id_factura
+                   WHERE d.id_cronograma = e.id_cronograma)        AS cant_proveedores,
+                 -- (cxp-nomina 30-nov) Nóminas programadas: cuántas, cuántos
+                 -- empleados y cuántos pagó o rechazó el banco DESDE ESTE cronograma
+                 COALESCE(nom.cant_nominas, 0)                     AS cant_nominas,
+                 COALESCE(nom.cant_empleados, 0)                   AS cant_empleados,
+                 COALESCE(nom.emp_pagados, 0)                      AS emp_pagados,
+                 COALESCE(nom.emp_rechazados, 0)                   AS emp_rechazados,
+                 -- Archivo plano más reciente de este cronograma, de cuotas o de
+                 -- nómina (y cuántos hay). Se llega por las cuotas del cronograma
+                 -- para usar idx_detarch_cuota.
+                 ap.id_archivo_plano,
+                 ap.nom_archivo,
+                 ap.ind_generado                                   AS archivo_generado,
+                 COALESCE(ap.cant_archivos, 0)                     AS cant_archivos
            FROM  tab_enc_cronopagos e
+           LEFT JOIN LATERAL (
+                 SELECT a.id_archivo_plano,
+                        a.nom_archivo,
+                        a.ind_generado,
+                        COUNT(*) OVER () AS cant_archivos
+                   FROM tab_enc_archivo_plano a
+                  WHERE a.id_archivo_plano IN (SELECT da.id_archivo_plano
+                                                 FROM tab_det_cronopagos    d
+                                                 JOIN tab_det_archivo_plano da ON da.id_factura    = d.id_factura
+                                                                              AND da.id_cuota      = d.id_cuota
+                                                                              AND da.id_cronograma = d.id_cronograma
+                                                WHERE d.id_cronograma = e.id_cronograma
+                                               UNION
+                                               SELECT dn.id_archivo_plano
+                                                 FROM tab_det_archivo_nomina dn
+                                                WHERE dn.id_cronograma = e.id_cronograma)
+                  ORDER BY a.id_archivo_plano DESC
+                  LIMIT 1
+           ) ap ON TRUE
+           LEFT JOIN LATERAL (
+                 SELECT COUNT(DISTINCT n.id_cxp_nomina)                       AS cant_nominas,
+                        COUNT(dc.id_empleado)                                 AS cant_empleados,
+                        COUNT(*) FILTER (WHERE rp.estado_pago = 2)            AS emp_pagados,
+                        COUNT(*) FILTER (WHERE rp.estado_pago = 3)            AS emp_rechazados
+                   FROM tab_det_cronopagos_nomina n
+                   JOIN tab_det_cxp_nomina        dc ON dc.id_cxp_nomina = n.id_cxp_nomina
+                   LEFT JOIN LATERAL (
+                         SELECT p.estado_pago
+                           FROM tab_det_archivo_nomina da
+                           JOIN tab_pagos_nomina       p  ON p.id_archivo_plano = da.id_archivo_plano
+                                                         AND p.ano_nomina       = da.ano_nomina
+                                                         AND p.mes_nomina       = da.mes_nomina
+                                                         AND p.val_periodo      = da.val_periodo
+                                                         AND p.id_empleado      = da.id_empleado
+                          WHERE da.id_cronograma = n.id_cronograma
+                            AND da.id_cxp_nomina = n.id_cxp_nomina
+                            AND da.id_empleado   = dc.id_empleado
+                          LIMIT 1
+                   ) rp ON TRUE
+                  WHERE n.id_cronograma = e.id_cronograma
+           ) nom ON TRUE
           WHERE  e.ind_borrado = FALSE
           ORDER BY e.fec_programacion DESC, e.id_cronograma DESC"
     );
@@ -918,10 +1064,18 @@ try {
     // ---- INSERT — fun_insert_enc_cronopagos (2 params) ----
     // nom_cronograma, fec_programacion
     // (trg_validar_fecha_cronograma rechaza días que no sean de pago y festivos)
-    $ins_enc_cronopagos = $pdo->prepare(
-        "SELECT fun_insert_enc_cronopagos(
+    // fun_crear_cronograma (3 params): encabezado + todas sus cuotas en UNA
+    // llamada; la base de datos deshace todo si una cuota falla.
+    // :wcuotas es un arreglo JSON [{"id_factura":..,"id_cuota":..}, ...].
+    // >>> CAMBIA (cxp-nomina 30-nov): 4 params. :wnominas es un arreglo JSON
+    //     [{"id_cxp_nomina":..}, ...] con las nóminas a programar. Debe ir al
+    //     menos una cuota o una nómina.
+    $crear_cronograma = $pdo->prepare(
+        "SELECT fun_crear_cronograma(
             :wnom_cronograma,
-            :wfec_programacion
+            :wfec_programacion,
+            CAST(:wcuotas AS JSONB),
+            CAST(:wnominas AS JSONB)
         )"
     );
 
@@ -929,13 +1083,6 @@ try {
     // id_cronograma, id_factura, id_cuota
     // (val_a_pagar lo pone trg_val_a_pagar_cronograma y total_a_pagar
     //  lo recalcula trg_calcular_total_cronograma)
-    $ins_det_cronopagos = $pdo->prepare(
-        "SELECT fun_insert_det_cronopagos(
-            :wid_cronograma,
-            :wid_factura,
-            :wid_cuota
-        )"
-    );
 
     // ---- UPDATE — fun_update_enc_cronopagos (3 params) ----
     $upd_enc_cronopagos = $pdo->prepare(
@@ -1032,6 +1179,7 @@ try {
                  d.id_factura,
                  d.id_cuota,
                  d.val_a_pagar,
+                 c.fec_vencimiento,          -- (01-dic) para ver todas las cuotas del proveedor en Nuevo archivo plano
                  f.id_proveedor,
                  t.id_tipo,
                  t.nom_tercero,
@@ -1138,6 +1286,26 @@ try {
                  a.fecha_aplicacion,
                  a.fec_generacion,
                  a.ind_generado,
+                 -- Foto de la primera descarga y cuántas veces se ha descargado
+                 -- (tescxp_db.sql)
+                 a.cant_lineas_gen,
+                 a.val_total_gen,
+                 (SELECT COUNT(*) FROM tab_descargas_archivo_plano dd WHERE dd.id_archivo_plano = a.id_archivo_plano) AS cant_descargas,
+                 -- Alertas de seguridad para la lista: descargas distintas a la foto e
+                 -- inconsistencias de la respuesta del banco. La misma inconsistencia
+                 -- registrada en varios intentos de importar cuenta una sola vez (igual
+                 -- que en el detalle).
+                 (SELECT COUNT(*) FROM tab_descargas_archivo_plano dd
+                   WHERE dd.id_archivo_plano = a.id_archivo_plano AND dd.ind_coincide = FALSE) AS cant_desc_distintas,
+                 (SELECT COUNT(*) FROM (SELECT DISTINCT ir.num_linea, ir.nom_campo, ir.val_banco, ir.val_erp
+                                          FROM tab_inconsistencias_respuesta ir
+                                         WHERE ir.id_archivo_plano = a.id_archivo_plano) x) AS cant_inconsistencias,
+                 -- Líneas con respuesta del banco (aprobada o rechazada), de cualquier
+                 -- tipo de archivo. Si ya respondió todas, las alertas quedan resueltas
+                 -- (la importación es todo o nada: una inconsistencia deja líneas sin respuesta).
+                 (SELECT COUNT(*) FROM tab_pagos_cxp       p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
+               + (SELECT COUNT(*) FROM tab_pagos_nomina    p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
+               + (SELECT COUNT(*) FROM tab_pagos_inversion p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3)) AS cant_con_respuesta,
                  -- El encabezado no guarda el tipo: sale de la tabla de detalle
                  -- que tiene sus líneas (mismo criterio que fun_tipo_archivo_plano).
                  t.tipo_archivo,
@@ -1150,6 +1318,12 @@ try {
                  pn.ano_nomina,
                  pn.mes_nomina,
                  pn.val_periodo,
+                 -- (cxp-nomina 30-nov) Cronograma y cuenta por pagar de la que salió
+                 -- (NULL en los archivos que Nómina enviaba directo)
+                 pn.id_cronograma,
+                 pn.id_cxp_nomina,
+                 cpn.nom_cronograma,
+                 cxn.nom_cxp_nomina,
                  -- Inversiones: cuántos inversores / proyectos y hasta qué vencimiento
                  vi.cant_inversores,
                  vi.cant_proyectos,
@@ -1177,11 +1351,13 @@ try {
                              ELSE 'PROVEEDORES' END AS tipo_archivo
            ) t
            LEFT JOIN LATERAL (
-                 SELECT n.ano_nomina, n.mes_nomina, n.val_periodo
+                 SELECT n.ano_nomina, n.mes_nomina, n.val_periodo, n.id_cronograma, n.id_cxp_nomina
                    FROM tab_det_archivo_nomina n
                   WHERE n.id_archivo_plano = a.id_archivo_plano
                   LIMIT 1
            ) pn ON TRUE
+           LEFT JOIN tab_enc_cronopagos cpn ON cpn.id_cronograma = pn.id_cronograma
+           LEFT JOIN tab_enc_cxp_nomina cxn ON cxn.id_cxp_nomina = pn.id_cxp_nomina
            LEFT JOIN LATERAL (
                  SELECT COUNT(DISTINCT i.id_inversor) AS cant_inversores,
                         COUNT(DISTINCT i.id_proyecto) AS cant_proyectos,
@@ -1194,6 +1370,71 @@ try {
                  HAVING COUNT(*) > 0
            ) vi ON TRUE
           ORDER BY a.id_archivo_plano DESC"
+    );
+
+    // ---- REGISTRAR UNA DESCARGA (foto + bitácora) ----
+    // La primera descarga guarda cantidad y total en el encabezado;
+    // todas quedan en tab_descargas_archivo_plano con usuario, IP y hora.
+    $registrar_descarga_archivo = $pdo->prepare(
+        "SELECT  num_descarga, ind_coincide, cant_lineas_gen, val_total_gen
+           FROM  fun_registrar_descarga_archivo(
+                     :wid_archivo_plano,
+                     :wcant_lineas,
+                     :wval_total,
+                     :wip_conexion
+                 )"
+    );
+
+    // ---- DESCARGAS DE UN ARCHIVO PLANO (bitácora) ----
+    $list_descargas_archivo = $pdo->prepare(
+        "SELECT  num_descarga,
+                 id_usuario,
+                 ip_conexion,
+                 fec_descarga,
+                 cant_lineas,
+                 val_total,
+                 ind_coincide
+           FROM  tab_descargas_archivo_plano
+          WHERE  id_archivo_plano = :wid_archivo_plano
+          ORDER BY num_descarga"
+    );
+
+    // ---- REGISTRAR UNA INCONSISTENCIA EN LA RESPUESTA DEL BANCO ----
+    // fun_insert_inconsistencia_respuesta (7 params). El usuario y la fecha
+    // los pone la base de datos (trg_usuario_inconsistencia).
+    $ins_inconsistencia_respuesta = $pdo->prepare(
+        "SELECT fun_insert_inconsistencia_respuesta(
+            :wid_archivo_plano,
+            :wnum_linea,
+            :wnom_beneficiario,
+            :wnom_campo,
+            :wval_banco,
+            :wval_erp,
+            :westado_respuesta
+        )"
+    );
+
+    // ---- ¿EL BANCO RESPONDIÓ POR MÁS DINERO QUE LA "FOTO"? ----
+    // fun_validar_total_respuesta (2 params): si es así, la propia función
+    // registra la inconsistencia TOTAL. Devuelve una fila solo en ese caso
+    // ("SELECT 1 WHERE": un booleano puede llegar como 't'/'f').
+    $validar_total_respuesta = $pdo->prepare(
+        "SELECT 1 WHERE fun_validar_total_respuesta(:wid_archivo_plano, :wsuma_banco)"
+    );
+
+    // ---- INCONSISTENCIAS DE UN ARCHIVO PLANO ----
+    $list_inconsistencias_archivo = $pdo->prepare(
+        "SELECT  num_linea,
+                 nom_beneficiario,
+                 nom_campo,
+                 val_banco,
+                 val_erp,
+                 estado_respuesta,
+                 id_usuario,
+                 fec_registro
+           FROM  tab_inconsistencias_respuesta
+          WHERE  id_archivo_plano = :wid_archivo_plano
+          ORDER BY fec_registro DESC, num_linea"
     );
 
     // ---- UN ARCHIVO PLANO (ENCABEZADO) ----
@@ -1209,6 +1450,26 @@ try {
                  a.fecha_aplicacion,
                  a.fec_generacion,
                  a.ind_generado,
+                 -- Foto de la primera descarga y cuántas veces se ha descargado
+                 -- (tescxp_db.sql)
+                 a.cant_lineas_gen,
+                 a.val_total_gen,
+                 (SELECT COUNT(*) FROM tab_descargas_archivo_plano dd WHERE dd.id_archivo_plano = a.id_archivo_plano) AS cant_descargas,
+                 -- Alertas de seguridad para la lista: descargas distintas a la foto e
+                 -- inconsistencias de la respuesta del banco. La misma inconsistencia
+                 -- registrada en varios intentos de importar cuenta una sola vez (igual
+                 -- que en el detalle).
+                 (SELECT COUNT(*) FROM tab_descargas_archivo_plano dd
+                   WHERE dd.id_archivo_plano = a.id_archivo_plano AND dd.ind_coincide = FALSE) AS cant_desc_distintas,
+                 (SELECT COUNT(*) FROM (SELECT DISTINCT ir.num_linea, ir.nom_campo, ir.val_banco, ir.val_erp
+                                          FROM tab_inconsistencias_respuesta ir
+                                         WHERE ir.id_archivo_plano = a.id_archivo_plano) x) AS cant_inconsistencias,
+                 -- Líneas con respuesta del banco (aprobada o rechazada), de cualquier
+                 -- tipo de archivo. Si ya respondió todas, las alertas quedan resueltas
+                 -- (la importación es todo o nada: una inconsistencia deja líneas sin respuesta).
+                 (SELECT COUNT(*) FROM tab_pagos_cxp       p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
+               + (SELECT COUNT(*) FROM tab_pagos_nomina    p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
+               + (SELECT COUNT(*) FROM tab_pagos_inversion p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3)) AS cant_con_respuesta,
                  -- El encabezado no guarda el tipo: sale de la tabla de detalle
                  -- que tiene sus líneas (mismo criterio que fun_tipo_archivo_plano).
                  t.tipo_archivo,
@@ -1221,6 +1482,12 @@ try {
                  pn.ano_nomina,
                  pn.mes_nomina,
                  pn.val_periodo,
+                 -- (cxp-nomina 30-nov) Cronograma y cuenta por pagar de la que salió
+                 -- (NULL en los archivos que Nómina enviaba directo)
+                 pn.id_cronograma,
+                 pn.id_cxp_nomina,
+                 cpn.nom_cronograma,
+                 cxn.nom_cxp_nomina,
                  -- Inversiones: cuántos inversores / proyectos y hasta qué vencimiento
                  vi.cant_inversores,
                  vi.cant_proyectos,
@@ -1233,11 +1500,13 @@ try {
                              ELSE 'PROVEEDORES' END AS tipo_archivo
            ) t
            LEFT JOIN LATERAL (
-                 SELECT n.ano_nomina, n.mes_nomina, n.val_periodo
+                 SELECT n.ano_nomina, n.mes_nomina, n.val_periodo, n.id_cronograma, n.id_cxp_nomina
                    FROM tab_det_archivo_nomina n
                   WHERE n.id_archivo_plano = a.id_archivo_plano
                   LIMIT 1
            ) pn ON TRUE
+           LEFT JOIN tab_enc_cronopagos cpn ON cpn.id_cronograma = pn.id_cronograma
+           LEFT JOIN tab_enc_cxp_nomina cxn ON cxn.id_cxp_nomina = pn.id_cxp_nomina
            LEFT JOIN LATERAL (
                  SELECT COUNT(DISTINCT i.id_inversor) AS cant_inversores,
                         COUNT(DISTINCT i.id_proyecto) AS cant_proyectos,
@@ -1292,15 +1561,19 @@ try {
     // id_banco e ind_tipocuenta deben ser los de la cuenta elegida: traerlos
     // con $get_cta_empresa, y que la función valide que coinciden con
     // tab_ctas_empresa.
-    $ins_enc_archivo_plano = $pdo->prepare(
-        "SELECT fun_insert_enc_archivo_plano(
+    // fun_crear_archivo_plano (8 params): encabezado + todas sus líneas en UNA
+    // llamada; la base de datos deshace todo si una línea falla.
+    // :wdetalle es un arreglo JSON con las líneas (ver fun_inserts_tescxp.sql).
+    $crear_archivo_plano = $pdo->prepare(
+        "SELECT fun_crear_archivo_plano(
             :wnom_archivo,
             :wid_empresa,
             :wnom_empresa,
             :wid_banco,
             :wind_tipocuenta,
             :wcta_empresa,
-            :wfecha_aplicacion
+            :wfecha_aplicacion,
+            CAST(:wdetalle AS JSONB)
         )"
     );
 
@@ -1312,21 +1585,6 @@ try {
     // id_banco e ind_tipocuenta deben ser los de la cuenta elegida
     // ($list_ctas_prov_de_cronograma); la función rechaza si no coinciden.
     // (val_a_pagar lo pone trg_val_a_pagar_archivo_plano desde tab_det_cronopagos)
-    $ins_det_archivo_plano = $pdo->prepare(
-        "SELECT fun_insert_det_archivo_plano(
-            :wid_archivo_plano,
-            :wid_cronograma,
-            :wid_factura,
-            :wid_cuota,
-            :wid_tipo,
-            :wid_proveedor,
-            :wnom_tercero,
-            :wid_banco,
-            :wind_tipocuenta,
-            :wcta_proveedor,
-            :wconcepto
-        )"
-    );
 
     // ---- UPDATE — fun_update_enc_archivo_plano (3 params) ----
     // id_archivo_plano, id_banco, nom_archivo — solo si no está generado.
@@ -1345,14 +1603,6 @@ try {
     // >>> NUEVO. fun_insert_enc_archivo_plano devuelve TRUE, no el id. Se busca
     //     el último encabezado sin generar con ese nombre y esa cuenta, dentro
     //     de la misma transacción del insert.
-    $get_id_archivo_recien_creado = $pdo->prepare(
-        "SELECT  MAX(id_archivo_plano)
-           FROM  tab_enc_archivo_plano
-          WHERE  nom_archivo  = :wnom_archivo
-            AND  id_empresa   = :wid_empresa
-            AND  cta_empresa  = :wcta_empresa
-            AND  ind_generado = FALSE"
-    );
 
     // ---- MARCAR ARCHIVO PLANO COMO GENERADO (al descargarlo) ----
     // >>> CAMBIA: fec_generacion ya la pone trg_fecha_generacion_archivo al
@@ -1715,17 +1965,216 @@ try {
     );
 
     // =========================================================================
-    // 13. NÓMINA → TESORERÍA   (Tablas 14 y 17)
+    // 13. NÓMINA → TESORERÍA   (Tablas 11.1-11.3, 12 y 16)
     // =========================================================================
-    // Nómina envía su archivo con fun_enviar_nomina_tesoreria (botón "Enviar
-    // nómina a Tesorería"). Aquí van las consultas que usa Tesorería para
-    // verlo, ajustarlo, devolverlo, descargarlo y aplicar la respuesta del banco.
-    // El encabezado es el normal: un archivo es de nómina porque sus líneas
-    // están en tab_det_archivo_nomina (tipo_archivo = 'NOMINA').
+    // >>> CAMBIA (cxp-nomina 30-nov). Flujo:
+    //   1. Nómina pulsa "Enviar a Tesorería" (fun_enviar_nomina_tesoreria):
+    //      se crea una CUENTA POR PAGAR DE NÓMINA, no un archivo plano.
+    //   2. Cuentas por pagar → Nómina: Tesorería la revisa y, si algo está
+    //      mal, la devuelve con un motivo (fun_devolver_cxp_nomina).
+    //   3. Cronograma de pagos: Tesorería la programa (fun_crear_cronograma /
+    //      fun_insert_det_cronopagos_nomina) o la quita
+    //      (fun_delete_det_cronopagos_nomina).
+    //   4. Archivo plano: desde el cronograma se genera su archivo
+    //      (fun_crear_archivo_nomina); antes de descargarlo se puede anular
+    //      (fun_anular_archivo_nomina) y la nómina vuelve a quedar programada.
+    // El estado de cada nómina lo calcula fun_estado_cxp_nomina:
+    //   DEVUELTA · PENDIENTE · PROGRAMADA · EN_ARCHIVO · EN_BANCO · PAGADA · CON_RECHAZOS
     //
+    // El encabezado del archivo es el normal: un archivo es de nómina porque
+    // sus líneas están en tab_det_archivo_nomina (tipo_archivo = 'NOMINA').
     // Los alias (nom_tercero, id_proveedor, cta_proveedor) son a propósito:
     // así el detalle de Archivo Plano usa el mismo código para proveedores y
     // para empleados.
+
+    // ---- LISTADO DE NÓMINAS POR PAGAR (Cuentas por pagar → Nómina) ----
+    // Con su estado, el cronograma y el archivo plano en que están, y cuántos
+    // empleados aprobó o rechazó el banco.
+    $list_cxp_nomina = $pdo->prepare(
+        "SELECT  e.id_cxp_nomina,
+                 e.nom_cxp_nomina,
+                 e.ano_nomina,
+                 e.mes_nomina,
+                 e.val_periodo,
+                 e.num_envio,
+                 e.cant_empleados,
+                 e.val_total,
+                 e.fec_envio,
+                 e.id_usuario_envio,
+                 ue.nom_usuario                                    AS nom_usuario_envio,
+                 e.ind_devuelta,
+                 e.fec_devolucion,
+                 e.id_usuario_devolucion,
+                 ud.nom_usuario                                    AS nom_usuario_devolucion,
+                 e.obs_devolucion,
+                 fun_estado_cxp_nomina(e.id_cxp_nomina)            AS estado,
+                 cn.id_cronograma,
+                 c.nom_cronograma,
+                 c.fec_programacion,
+                 ar.id_archivo_plano,
+                 ar.nom_archivo,
+                 ar.ind_generado                                   AS archivo_generado,
+                 COALESCE(rp.cant_aprobados, 0)                    AS cant_aprobados,
+                 COALESCE(rp.cant_rechazados, 0)                   AS cant_rechazados
+           FROM  tab_enc_cxp_nomina e
+           LEFT JOIN tab_usuarios              ue ON ue.id_usuario    = e.id_usuario_envio
+           LEFT JOIN tab_usuarios              ud ON ud.id_usuario    = e.id_usuario_devolucion
+           LEFT JOIN tab_det_cronopagos_nomina cn ON cn.id_cxp_nomina = e.id_cxp_nomina
+           LEFT JOIN tab_enc_cronopagos        c  ON c.id_cronograma  = cn.id_cronograma
+           LEFT JOIN LATERAL (
+                 SELECT a.id_archivo_plano, a.nom_archivo, a.ind_generado
+                   FROM tab_det_archivo_nomina d
+                   JOIN tab_enc_archivo_plano  a ON a.id_archivo_plano = d.id_archivo_plano
+                  WHERE d.id_cxp_nomina = e.id_cxp_nomina
+                  LIMIT 1
+           ) ar ON TRUE
+           LEFT JOIN LATERAL (
+                 SELECT COUNT(*) FILTER (WHERE p.estado_pago = 2) AS cant_aprobados,
+                        COUNT(*) FILTER (WHERE p.estado_pago = 3) AS cant_rechazados
+                   FROM tab_det_archivo_nomina d
+                   JOIN tab_pagos_nomina       p ON p.id_archivo_plano = d.id_archivo_plano
+                                                AND p.ano_nomina       = d.ano_nomina
+                                                AND p.mes_nomina       = d.mes_nomina
+                                                AND p.val_periodo      = d.val_periodo
+                                                AND p.id_empleado      = d.id_empleado
+                  WHERE d.id_cxp_nomina = e.id_cxp_nomina
+           ) rp ON TRUE
+          ORDER BY e.fec_envio DESC, e.id_cxp_nomina DESC"
+    );
+
+    // ---- EMPLEADOS DE UNA NÓMINA POR PAGAR (detalle) ----
+    // Copia de los datos bancarios del día del envío y, si ya fue al banco,
+    // la respuesta para cada empleado. Una nómina devuelta ya no tiene líneas.
+    $list_det_cxp_nomina = $pdo->prepare(
+        "SELECT  d.id_empleado,
+                 d.id_tipo,
+                 d.nom_empleado,
+                 d.id_banco,
+                 b.nom_banco,
+                 d.ind_tipocuenta,
+                 d.num_cuenta,
+                 d.val_a_pagar,
+                 p.estado_pago,
+                 CASE p.estado_pago WHEN 1 THEN 'PENDIENTE'
+                                    WHEN 2 THEN 'APROBADO'
+                                    WHEN 3 THEN 'RECHAZADO' END AS nom_estado_pago,
+                 p.fec_pago,
+                 p.id_codigo,
+                 cr.des_motivo
+           FROM  tab_det_cxp_nomina d
+           JOIN  tab_bancos         b ON b.id_banco = d.id_banco
+           LEFT JOIN tab_det_archivo_nomina da ON da.id_cxp_nomina = d.id_cxp_nomina
+                                              AND da.id_empleado   = d.id_empleado
+           LEFT JOIN tab_pagos_nomina       p  ON p.id_archivo_plano = da.id_archivo_plano
+                                              AND p.ano_nomina       = da.ano_nomina
+                                              AND p.mes_nomina       = da.mes_nomina
+                                              AND p.val_periodo      = da.val_periodo
+                                              AND p.id_empleado      = da.id_empleado
+           LEFT JOIN tab_codigos_respuesta_banco cr ON cr.id_codigo = p.id_codigo
+                                                   AND cr.id_banco  = p.id_banco
+          WHERE  d.id_cxp_nomina = :wid_cxp_nomina
+          ORDER BY d.nom_empleado, d.id_empleado"
+    );
+
+    // ---- DEVOLVER A GESTIÓN HUMANA — fun_devolver_cxp_nomina (2 params) ----
+    // Solo nóminas PENDIENTES (sin cronograma). El motivo es obligatorio.
+    $devolver_cxp_nomina = $pdo->prepare(
+        "SELECT fun_devolver_cxp_nomina(:wid_cxp_nomina, :wobs_devolucion)"
+    );
+
+    // ---- NÓMINAS POR PROGRAMAR (para armar o completar un cronograma) ----
+    // Las PENDIENTES: recibidas, no devueltas y sin cronograma.
+    $list_cxp_nomina_por_programar = $pdo->prepare(
+        "SELECT  e.id_cxp_nomina,
+                 e.nom_cxp_nomina,
+                 e.ano_nomina,
+                 e.mes_nomina,
+                 e.val_periodo,
+                 e.num_envio,
+                 e.cant_empleados,
+                 e.val_total,
+                 e.fec_envio
+           FROM  tab_enc_cxp_nomina e
+          WHERE  e.ind_devuelta = FALSE
+            AND  NOT EXISTS (SELECT 1 FROM tab_det_cronopagos_nomina n WHERE n.id_cxp_nomina = e.id_cxp_nomina)
+            AND  EXISTS     (SELECT 1 FROM tab_det_cxp_nomina        d WHERE d.id_cxp_nomina = e.id_cxp_nomina)
+          ORDER BY e.ano_nomina, e.mes_nomina, e.val_periodo, e.id_cxp_nomina"
+    );
+
+    // ---- NÓMINAS DE UN CRONOGRAMA (detalle del cronograma y Nuevo archivo plano) ----
+    // estado = fun_estado_cxp_nomina. Archivo plano solo se puede generar de
+    // las que están PROGRAMADAS (sin archivo).
+    $list_nominas_de_cronograma = $pdo->prepare(
+        "SELECT  n.id_cronograma,
+                 n.id_cxp_nomina,
+                 n.val_a_pagar,
+                 e.nom_cxp_nomina,
+                 e.ano_nomina,
+                 e.mes_nomina,
+                 e.val_periodo,
+                 e.num_envio,
+                 e.cant_empleados,
+                 e.fec_envio,
+                 fun_estado_cxp_nomina(e.id_cxp_nomina)            AS estado,
+                 ar.id_archivo_plano,
+                 ar.nom_archivo,
+                 ar.ind_generado                                   AS archivo_generado,
+                 COALESCE(rp.cant_aprobados, 0)                    AS cant_aprobados,
+                 COALESCE(rp.cant_rechazados, 0)                   AS cant_rechazados
+           FROM  tab_det_cronopagos_nomina n
+           JOIN  tab_enc_cxp_nomina        e ON e.id_cxp_nomina = n.id_cxp_nomina
+           LEFT JOIN LATERAL (
+                 SELECT a.id_archivo_plano, a.nom_archivo, a.ind_generado
+                   FROM tab_det_archivo_nomina d
+                   JOIN tab_enc_archivo_plano  a ON a.id_archivo_plano = d.id_archivo_plano
+                  WHERE d.id_cxp_nomina = n.id_cxp_nomina
+                    AND d.id_cronograma = n.id_cronograma
+                  LIMIT 1
+           ) ar ON TRUE
+           LEFT JOIN LATERAL (
+                 SELECT COUNT(*) FILTER (WHERE p.estado_pago = 2) AS cant_aprobados,
+                        COUNT(*) FILTER (WHERE p.estado_pago = 3) AS cant_rechazados
+                   FROM tab_det_archivo_nomina d
+                   JOIN tab_pagos_nomina       p ON p.id_archivo_plano = d.id_archivo_plano
+                                                AND p.ano_nomina       = d.ano_nomina
+                                                AND p.mes_nomina       = d.mes_nomina
+                                                AND p.val_periodo      = d.val_periodo
+                                                AND p.id_empleado      = d.id_empleado
+                  WHERE d.id_cxp_nomina = n.id_cxp_nomina
+                    AND d.id_cronograma = n.id_cronograma
+           ) rp ON TRUE
+          WHERE  n.id_cronograma = :wid_cronograma
+          ORDER BY e.ano_nomina, e.mes_nomina, e.val_periodo, e.id_cxp_nomina"
+    );
+
+    // ---- PROGRAMAR UNA NÓMINA EN UN CRONOGRAMA YA CREADO (2 params) ----
+    $ins_det_cronopagos_nomina = $pdo->prepare(
+        "SELECT fun_insert_det_cronopagos_nomina(:wid_cronograma, :wid_cxp_nomina)"
+    );
+
+    // ---- QUITAR UNA NÓMINA DE UN CRONOGRAMA (2 params) — borrado físico ----
+    // No si ya tiene archivo plano, ni si es el último pago del cronograma.
+    $del_det_cronopagos_nomina = $pdo->prepare(
+        "SELECT fun_delete_det_cronopagos_nomina(:wid_cronograma, :wid_cxp_nomina)"
+    );
+
+    // ---- CREAR EL ARCHIVO PLANO DE UNA NÓMINA PROGRAMADA (10 params) ----
+    // Mismo encabezado que los de proveedores (cuenta de origen y fecha los
+    // valida fun_insert_enc_archivo_plano). Devuelve el id del archivo.
+    $crear_archivo_nomina = $pdo->prepare(
+        "SELECT fun_crear_archivo_nomina(
+            :wnom_archivo,
+            :wid_empresa,
+            :wnom_empresa,
+            :wid_banco,
+            :wind_tipocuenta,
+            :wcta_empresa,
+            :wfecha_aplicacion,
+            :wid_cronograma,
+            :wid_cxp_nomina,
+            :wconcepto
+        )"
+    );
 
     // ---- DETALLE DE UN ARCHIVO DE NÓMINA ----
     // El ORDEN es el de la descarga: la línea N del CSV es la fila N de aquí.
@@ -1793,11 +2242,13 @@ try {
         )"
     );
 
-    // ---- DEVOLVER A NÓMINA — fun_devolver_nomina_tesoreria (1 param) ----
-    // Borra el archivo (solo si no está generado) y libera a los empleados
-    // para que Nómina corrija y vuelva a enviar.
-    $devolver_nomina = $pdo->prepare(
-        "SELECT fun_devolver_nomina_tesoreria(:wid_archivo_plano)"
+    // ---- ANULAR UN ARCHIVO DE NÓMINA — fun_anular_archivo_nomina (1 param) ----
+    // >>> CAMBIA (cxp-nomina 30-nov): reemplaza a $devolver_nomina.
+    // Solo si no está generado. Devuelve 'CRONOGRAMA' (la nómina vuelve a
+    // quedar programada en su cronograma) o 'NOMINA' (archivo viejo, enviado
+    // directo por Nómina: los empleados vuelven a Nómina).
+    $anular_archivo_nomina = $pdo->prepare(
+        "SELECT fun_anular_archivo_nomina(:wid_archivo_plano)"
     );
 
     // ---- ¿ESA LÍNEA DE NÓMINA YA TIENE RESPUESTA? ----
@@ -2032,10 +2483,6 @@ try {
 
     // ---- ÚLTIMO CRONOGRAMA CREADO (cronopagos.php, al guardar uno nuevo) ----
     // Sin parámetros. Se usa dentro de la misma transacción del INSERT.
-    $get_max_id_cronograma = $pdo->prepare(
-        "SELECT  MAX(id_cronograma) AS id_cronograma
-           FROM  tab_enc_cronopagos"
-    );
 
     // ---- TOTAL YA FACTURADO CONTRA CADA ORDEN DE COMPRA (cuentasxpagar.php) ----
     // Sin parámetros. Saldo disponible de la orden = val_total - val_facturado,

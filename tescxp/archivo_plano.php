@@ -19,6 +19,19 @@ if (!defined('INCLUDE_MENU_PRINCIPAL')) {
 require_once('prepare_tescxp.php');
 
 // ============================================================
+// SEGURIDAD: solo el líder del área de Tesorería entra a este menú
+// ============================================================
+// Así nadie más puede armar ni descargar los archivos que se suben al banco. La regla está en acceso_tesoreria.php (la misma de Bancos por
+// proveedor). Va antes de cualquier acción POST.
+require_once(__DIR__ . '/acceso_tesoreria.php');
+if (!tescxp_exigir_lider_tesoreria($es_lider_tesoreria ?? null, 'mod-archivo-plano',
+        'Archivo plano',
+        'Archivos de pago para el banco: proveedores y nómina (se arman aquí desde un cronograma) e inversiones (las envía Financiero).',
+        'Solo el líder del área de Tesorería puede armar, descargar o anular los archivos de pago para el banco.')) {
+    return;
+}
+
+// ============================================================
 // MODELO (resumen)
 // ============================================================
 // - ENCABEZADO (tab_enc_archivo_plano): cuenta de ORIGEN de la empresa
@@ -34,16 +47,20 @@ require_once('prepare_tescxp.php');
 // - Solo se usan cronogramas PENDIENTES. Cuando el banco responde todas las
 //   cuotas de un cronograma, este queda cerrado aunque haya rechazos; las
 //   cuotas rechazadas se reprograman en un cronograma nuevo.
-// - ARCHIVOS DE NÓMINA (tipo_archivo = NOMINA): no se crean aquí. Los envía
-//   el módulo de Nómina con su botón "Enviar a Tesorería"
-//   (fun_enviar_nomina_tesoreria). Su detalle está en tab_det_archivo_nomina
-//   (una línea por empleado).
+// - ARCHIVOS DE NÓMINA (tipo_archivo = NOMINA): (cxp-nomina 30-nov) se
+//   arman AQUÍ, igual que los de proveedores, desde un cronograma pendiente
+//   que tenga una nómina programada (fun_crear_archivo_nomina). Gestión
+//   Humana ya no envía archivos: envía una cuenta por pagar de nómina
+//   (Cuentas por pagar → Nómina). Un archivo lleva una sola nómina; su detalle
+//   está en tab_det_archivo_nomina (una línea por empleado). Mientras no se
+//   descargue se puede ANULAR (fun_anular_archivo_nomina): la nómina vuelve
+//   a quedar programada en su cronograma para generar otro.
 // - ARCHIVOS DE INVERSIONES (tipo_archivo = INVERSION): los envía el área
 //   Financiera (fun_enviar_inversiones_tesoreria). Su detalle está en
-//   tab_det_archivo_inversion (una línea por cuota de inversión).
-// - A los de nómina e inversiones ("externos"), mientras no se descarguen,
-//   Tesorería les puede cambiar nombre, cuenta de origen y fecha, o
-//   devolverlos al módulo que los envió.
+//   tab_det_archivo_inversion (una línea por cuota de inversión). Mientras no
+//   se descarguen se pueden devolver a Financiero.
+// - A los de nómina e inversiones, mientras no se descarguen, Tesorería les
+//   puede cambiar nombre, cuenta de origen y fecha.
 
 
 // ============================================================
@@ -77,19 +94,47 @@ function responder_json(array $respuesta): void {
 }
 
 // ============================================================
-// RESPUESTA CSV PARA DESCARGA DE ARCHIVOS
+// DESCARGA DEL ARCHIVO PLANO: "FOTO" + BITÁCORA + CSV
 // ============================================================
-// El CSV se arma primero en memoria; así ningún warning de PHP termina metido
-// entre las filas del archivo que se sube al banco. $escape se pasa explícito
-// porque PHP 8.4 marcó como deprecated no pasarlo.
-function responder_csv(string $nombre_archivo, array $filas): void {
+// 1. Arma el CSV completo en memoria (así ningún warning de PHP termina
+//    metido entre las filas del archivo que se sube al banco). $escape se
+//    pasa explícito porque PHP 8.4 marcó como deprecated no pasarlo.
+// 2. Calcula la FOTO del archivo: cuántos pagos lleva y por cuánto suma.
+// 3. La registra con fun_registrar_descarga_archivo: la primera descarga
+//    guarda la foto en el encabezado y TODAS quedan en la bitácora
+//    tab_descargas_archivo_plano (usuario, IP, fecha y hora). Si no se puede
+//    registrar, el archivo NO se entrega.
+// 4. Envía el CSV. La foto viaja en encabezados HTTP (X-Foto-*) para que el
+//    JS la muestre: es lo que se compara con el resumen del portal del banco.
+function entregar_archivo_plano(int $id_archivo_plano, string $nombre_archivo, array $filas, array $detalle, $stmt_registrar): void {
+    $stmt_registrar = requerir_stmt($stmt_registrar, 'registrar_descarga_archivo');
+
     $mem = fopen('php://temp', 'w+');
     foreach ($filas as $fila) {
         fputcsv($mem, $fila, ';', '"', '\\');
     }
     rewind($mem);
-    $contenido_csv = stream_get_contents($mem);
+    // BOM UTF-8: sin esto Excel en Windows muestra mal tildes y "ñ".
+    $contenido = "\xEF\xBB\xBF" . stream_get_contents($mem);
     fclose($mem);
+
+    // Foto: se calcula sobre los pagos guardados del archivo
+    $cant_lineas = count($detalle);
+    $val_total   = 0;
+    foreach ($detalle as $d) {
+        $val_total += (int)round((float)$d['val_a_pagar']);
+    }
+
+    $stmt_registrar->execute([
+        ':wid_archivo_plano' => $id_archivo_plano,
+        ':wcant_lineas'      => $cant_lineas,
+        ':wval_total'        => $val_total,
+        ':wip_conexion'      => (string)($_SERVER['REMOTE_ADDR'] ?? ''),
+    ]);
+    $reg = $stmt_registrar->fetch(PDO::FETCH_ASSOC);
+    if (!$reg) {
+        throw new Exception('No se pudo registrar la descarga del archivo plano.');
+    }
 
     while (ob_get_level() > 0) {
         ob_end_clean();
@@ -99,9 +144,13 @@ function responder_csv(string $nombre_archivo, array $filas): void {
     header('Content-Disposition: attachment; filename="' . $nombre_archivo . '.csv"');
     header('Cache-Control: no-cache, must-revalidate');
     header('Pragma: public');
+    // Foto de la PRIMERA descarga (la oficial) y datos de esta descarga
+    header('X-Foto-Cant: '     . (int)$reg['cant_lineas_gen']);
+    header('X-Foto-Total: '    . number_format((float)$reg['val_total_gen'], 0, '', ''));
+    header('X-Foto-Descarga: ' . (int)$reg['num_descarga']);
+    header('X-Foto-Coincide: ' . (es_verdadero($reg['ind_coincide']) ? '1' : '0'));
 
-    // BOM UTF-8: sin esto Excel en Windows muestra mal tildes y "ñ".
-    echo "\xEF\xBB\xBF" . $contenido_csv;
+    echo $contenido;
     exit;
 }
 
@@ -156,7 +205,8 @@ function modulo_origen(array $a): string {
 function descripcion_origen(array $a): string {
     if (tipo_archivo($a) === 'NOMINA') {
         return 'Nómina ' . (int)$a['ano_nomina'] . '-' . str_pad((string)(int)$a['mes_nomina'], 2, '0', STR_PAD_LEFT)
-             . ' · periodo ' . (int)$a['val_periodo'];
+             . ' · periodo ' . (int)$a['val_periodo']
+             . (!empty($a['nom_cronograma']) ? ' · cronograma ' . $a['nom_cronograma'] : '');
     }
     if (tipo_archivo($a) === 'INVERSION') {
         $n = (int)($a['cant_inversores'] ?? 0);
@@ -167,6 +217,30 @@ function descripcion_origen(array $a): string {
         return $txt;
     }
     return '';
+}
+
+// Foto de la primera descarga, bitácora de descargas e inconsistencias de la
+// respuesta del banco de un archivo (para el modal de detalle)
+function seguridad_archivo(array $enc, int $id_archivo_plano, $stmt_desc, $stmt_inc): array {
+    $stmt_desc = requerir_stmt($stmt_desc, 'list_descargas_archivo');
+    $stmt_inc  = requerir_stmt($stmt_inc,  'list_inconsistencias_archivo');
+    $stmt_desc->execute([':wid_archivo_plano' => $id_archivo_plano]);
+    $stmt_inc->execute([':wid_archivo_plano' => $id_archivo_plano]);
+
+    $descargas = $stmt_desc->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($descargas as &$x) {
+        $x['ind_coincide'] = es_verdadero($x['ind_coincide']);
+    }
+    unset($x);
+
+    return [
+        'foto' => $enc['cant_lineas_gen'] !== null ? [
+            'cant_lineas' => (int)$enc['cant_lineas_gen'],
+            'val_total'   => (float)$enc['val_total_gen'],
+        ] : null,
+        'descargas'       => $descargas,
+        'inconsistencias' => $stmt_inc->fetchAll(PDO::FETCH_ASSOC),
+    ];
 }
 
 // Encabezado de un archivo plano, o excepción si no existe
@@ -226,12 +300,40 @@ function cargar_proveedores_cronograma(int $id_cronograma, $stmt_cuotas, $stmt_c
             'id_factura'    => (int)$q['id_factura'],
             'id_cuota'      => (int)$q['id_cuota'],
             'val_a_pagar'   => (float)$q['val_a_pagar'],
+            'fec_vencimiento' => $q['fec_vencimiento'] ?? null,   // (01-dic) panel «todas las cuotas»
             'es_reintento'  => es_verdadero($q['es_reintento'] ?? false),
         ];
         $proveedores[$idp]['total'] += (float)$q['val_a_pagar'];
     }
 
     return array_values($proveedores);
+}
+
+// (cxp-nomina 30-nov) Nóminas de un cronograma que todavía no tienen archivo
+// plano (estado PROGRAMADA): son las que se pueden generar aquí.
+function cargar_nominas_cronograma(int $id_cronograma, $stmt_nom): array {
+    $stmt_nom = requerir_stmt($stmt_nom, 'list_nominas_de_cronograma');
+    $stmt_nom->execute([':wid_cronograma' => $id_cronograma]);
+    $nominas = [];
+    foreach ($stmt_nom->fetchAll(PDO::FETCH_ASSOC) as $n) {
+        if ($n['estado'] !== 'PROGRAMADA') {
+            continue;
+        }
+        $nominas[] = [
+            'id_cxp_nomina'  => (int)$n['id_cxp_nomina'],
+            'nom_cxp_nomina' => $n['nom_cxp_nomina'],
+            'ano_nomina'     => (int)$n['ano_nomina'],
+            'mes_nomina'     => (int)$n['mes_nomina'],
+            'val_periodo'    => (int)$n['val_periodo'],
+            'num_envio'      => (int)$n['num_envio'],
+            'cant_empleados' => (int)$n['cant_empleados'],
+            'total'          => (float)$n['val_a_pagar'],
+            // Nombre sugerido para el archivo: la lista blanca de nombres no
+            // admite "_" (NOMINA_2026_11_P2 → NOMINA 2026 11 P2)
+            'nom_sugerido'   => substr(str_replace('_', ' ', (string)$n['nom_cxp_nomina']), 0, 30),
+        ];
+    }
+    return $nominas;
 }
 
 // ¿El cronograma existe y sigue pendiente? Un cronograma cerrado (el banco ya
@@ -317,6 +419,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     erp_validar_csrf();   // SEC-08: token de la sesión + origen
     header('Content-Type: application/json');
     $respuesta = ['success' => false, 'message' => '', 'errors' => []];
+
+    // ---------- LISTA BLANCA (librería común erpadso/lib, paso 4) ----------
+    // Primero se valida el FORMATO de todo lo que llega y solo después se
+    // convierte con (int)/(float) o se manda a la base. Un campo vacío pasa
+    // aquí: lo obligatorio lo sigue validando cada acción más abajo.
+    // a) Datos que no digita el usuario (ocultos): aviso general.
+    $err_formato = erp_errores_formato([
+        'hid_id_archivo_plano' => ['numero', 'err-hid-archivo', 'Archivo plano no válido.'],
+        'hid_edit_id'          => ['numero', 'err-hid-archivo', 'Archivo plano no válido.'],
+        'hid_id_cronograma'    => ['numero', 'err-hid-archivo', 'Cronograma no válido.'],
+        'hid_id_cxp_nomina'    => ['numero', 'err-hid-archivo', 'Nómina no válida.'],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['message'] = reset($err_formato);
+        responder_json($respuesta);
+        exit;
+    }
+    // b) Campos del formulario: el error sale debajo de cada campo.
+    $err_formato = erp_errores_formato([
+        'sel_id_cronograma'    => ['numero', 'err-new-cronograma', 'Seleccione un cronograma válido.'],
+        'txt_nom_archivo'      => ['nombre', 'err-new-nombre', erp_msg_lista_blanca('El nombre del archivo', 'nombre')],
+        'txt_edit_nom_archivo' => ['nombre', 'err-edit-nombre', erp_msg_lista_blanca('El nombre del archivo', 'nombre')],
+        'txt_concepto'         => ['texto', 'err-new-concepto', erp_msg_lista_blanca('El concepto', 'texto')],
+        'sel_ctaemp_banco'     => ['sigla', 'err-ctaemp-banco', 'Seleccione un banco válido.'],
+        'txt_ctaemp_cta'       => ['numero', 'err-ctaemp-cta', 'El número de cuenta solo admite números.'],
+        'txt_banco_id'         => ['sigla', 'err-banco-id', 'El código solo admite letras, números y los signos . - &'],
+        'txt_banco_nombre'     => ['nombre', 'err-banco-nombre', erp_msg_lista_blanca('El nombre del banco', 'nombre')],
+    ]);
+    // Fechas (AAAA-MM-DD): la lista blanca no trae tipo fecha.
+    foreach (['dat_fecha_aplicacion' => 'err-new-fecha', 'dat_edit_fecha_aplicacion' => 'err-edit-fecha'] as $campo_fecha => $id_err_fecha) {
+        $v_fecha = $_POST[$campo_fecha] ?? '';
+        if ($v_fecha === '') continue;
+        if (!is_string($v_fecha) || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v_fecha, $p_fecha)
+            || !checkdate((int)$p_fecha[2], (int)$p_fecha[3], (int)$p_fecha[1])) {
+            $err_formato[$id_err_fecha] = 'La fecha no es válida.';
+        }
+    }
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['errors'] = $err_formato;
+        responder_json($respuesta);
+        exit;
+    }
 
     try {
         // ---------- NUEVO BANCO RÁPIDO (modal anidado de las cuentas rápidas) ----------
@@ -407,42 +553,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             responder_json($respuesta);
         }
 
-        // ---------- NUEVA CUENTA DE PROVEEDOR RÁPIDA ----------
-        // Se abre desde la lista de proveedores del cronograma. El JS vuelve a
-        // cargar el cronograma para que la cuenta aparezca en la lista.
-        if (isset($_POST['btn_nueva_cta_proveedor'])) {
-            $id_proveedor   = trim($_POST['hid_ctaprov_proveedor'] ?? '');
-            $cta_proveedor  = trim($_POST['txt_ctaprov_cta']       ?? '');
-            $id_banco       = trim($_POST['sel_ctaprov_banco']     ?? '');
-            $ind_tipocuenta = ($_POST['sel_ctaprov_tipocuenta']    ?? 'false') === 'true';
-
-            $errores = [];
-            if ($id_proveedor === '') {
-                $errores['err-ctaprov-cta'] = 'Proveedor no válido.';
-            }
-            if (!preg_match('/^[0-9]{10,16}$/', $cta_proveedor)) {
-                $errores['err-ctaprov-cta'] = 'El número de cuenta debe tener entre 10 y 16 dígitos numéricos.';
-            }
-            if ($id_banco === '') {
-                $errores['err-ctaprov-banco'] = 'Seleccione un banco.';
-            }
-            if (!empty($errores)) {
-                $respuesta['errors'] = $errores;
-                responder_json($respuesta);
-            }
-
-            requerir_stmt($ins_bancoxprov ?? null, 'ins_bancoxprov')->execute([
-                ':wid_proveedor'   => $id_proveedor,
-                ':wcta_proveedor'  => $cta_proveedor,
-                ':wid_banco'       => $id_banco,
-                ':wind_tipocuenta' => $ind_tipocuenta ? 'true' : 'false',
-            ]);
-
-            $respuesta['success'] = true;
-            $respuesta['message'] = 'Cuenta del proveedor registrada correctamente.';
-            $respuesta['cuenta']  = ['id_proveedor' => $id_proveedor, 'cta_proveedor' => $cta_proveedor];
-            responder_json($respuesta);
-        }
+        // (Ya no existe "Nueva cuenta de proveedor rápida": las cuentas de los
+        // proveedores solo las registra el líder de Tesorería, en Bancos por
+        // proveedor, que es el único que tiene acceso a ese menú.)
 
         // ---------- CUOTAS + CUENTAS DE UN CRONOGRAMA (para armar el form dinámico) ----------
         if (isset($_POST['btn_cargar_crono'])) {
@@ -460,6 +573,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $list_cuotas_de_cronograma    ?? null,
                 $list_ctas_prov_de_cronograma ?? null
             );
+            // (cxp-nomina 30-nov) Nóminas del cronograma sin archivo plano
+            $respuesta['nominas'] = cargar_nominas_cronograma($id_cronograma, $list_nominas_de_cronograma ?? null);
             responder_json($respuesta);
         }
 
@@ -490,6 +605,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $respuesta['es_nomina']    = tipo_archivo($enc) === 'NOMINA';
                 $respuesta['es_inversion'] = tipo_archivo($enc) === 'INVERSION';
                 $respuesta['detalle']      = $detalle;
+                $respuesta['seguridad']    = seguridad_archivo($enc, $id_archivo_plano,
+                                                 $list_descargas_archivo ?? null, $list_inconsistencias_archivo ?? null);
                 responder_json($respuesta);
             }
 
@@ -515,8 +632,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             unset($d);
 
-            $respuesta['success'] = true;
-            $respuesta['detalle'] = $detalle;
+            $respuesta['success']   = true;
+            $respuesta['detalle']   = $detalle;
+            $respuesta['seguridad'] = seguridad_archivo($enc, $id_archivo_plano,
+                                          $list_descargas_archivo ?? null, $list_inconsistencias_archivo ?? null);
             responder_json($respuesta);
         }
 
@@ -547,7 +666,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             // La primera descarga lo marca como generado (fec_generacion la pone
-            // trg_fecha_generacion_archivo). Volver a descargarlo no cambia nada.
+            // trg_fecha_generacion_archivo). Cada descarga, la primera y las
+            // siguientes, queda en la bitácora (ver entregar_archivo_plano).
             requerir_stmt($upd_generar_archivo_plano ?? null, 'upd_generar_archivo_plano')
                 ->execute([':wid_archivo_plano' => $id_archivo_plano]);
 
@@ -601,7 +721,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 // (ya quedó marcado como generado arriba, igual que los de proveedores)
                 $nombre_archivo = preg_replace('/[^A-Za-z0-9_\-]/', '_', (string)$enc['nom_archivo']);
-                responder_csv($nombre_archivo !== '' ? $nombre_archivo : 'nomina_' . $id_archivo_plano, $filas);
+                entregar_archivo_plano($id_archivo_plano, $nombre_archivo !== '' ? $nombre_archivo : 'nomina_' . $id_archivo_plano,
+                                       $filas, $detalle, $registrar_descarga_archivo ?? null);
             }
 
             // Inversiones: mismo formato; el beneficiario es el INVERSOR (copia
@@ -640,7 +761,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $nombre_archivo = preg_replace('/[^A-Za-z0-9_\-]/', '_', (string)$enc['nom_archivo']);
-                responder_csv($nombre_archivo !== '' ? $nombre_archivo : 'inversiones_' . $id_archivo_plano, $filas);
+                entregar_archivo_plano($id_archivo_plano, $nombre_archivo !== '' ? $nombre_archivo : 'inversiones_' . $id_archivo_plano,
+                                       $filas, $detalle, $registrar_descarga_archivo ?? null);
             }
 
             // Primera línea: el nombre de cada columna
@@ -680,7 +802,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $nombre_archivo = 'archivo_plano_' . $id_archivo_plano;
             }
 
-            responder_csv($nombre_archivo, $filas);
+            entregar_archivo_plano($id_archivo_plano, $nombre_archivo, $filas, $detalle, $registrar_descarga_archivo ?? null);
         }
 
         // ---------- NUEVO ARCHIVO PLANO ----------
@@ -693,9 +815,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // Por proveedor, la cuenta elegida en JSON: {"id_proveedor": {"cta": "..."}}.
             // Las cuotas y el tipo de documento no viajan por el formulario: se
             // leen en el servidor (cronograma y tab_terceros).
-            $elegidos = json_decode($_POST['hid_ctas_proveedor'] ?? '', true);
-            if (!is_array($elegidos)) {
-                $elegidos = [];
+            // Lista JSON: se reconstruye campo por campo y solo con lo que se usa
+            // (guía de la librería común §4.2). No se usa el JSON tal como llegó.
+            $elegidos_raw = json_decode((string)($_POST['hid_ctas_proveedor'] ?? ''), true);
+            $elegidos     = [];
+            if (is_array($elegidos_raw)) {
+                foreach ($elegidos_raw as $idp_raw => $eleccion_raw) {
+                    $idp_raw = (string)$idp_raw;
+                    $cta_raw = is_array($eleccion_raw) ? ($eleccion_raw['cta'] ?? '') : null;
+                    if ($idp_raw === '' || !erp_texto_valido($idp_raw, 'documento')
+                        || !is_string($cta_raw) || !erp_texto_valido($cta_raw, 'numero')) {
+                        throw new Exception('La cuenta elegida para uno de los proveedores no es válida. Recargue la página.');
+                    }
+                    if ($cta_raw !== '') {
+                        $elegidos[$idp_raw] = ['cta' => $cta_raw];
+                    }
+                }
             }
 
             $errores = [];
@@ -738,6 +873,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // El nombre de la empresa no se digita: sale de tab_pmtros_grales
             // (viene en $list_ctas_empresa junto con la cuenta).
             $nom_empresa = $cta_origen ? trim((string)$cta_origen['nom_empresa']) : '';
+
+            // ---------------------------------------------------------------
+            // (cxp-nomina 30-nov) ARCHIVO DE NÓMINA
+            // ---------------------------------------------------------------
+            // Si se eligió una nómina del cronograma, el archivo es de esa
+            // nómina: sus líneas son los empleados que envió Gestión Humana
+            // (las arma fun_crear_archivo_nomina en la base de datos).
+            $id_cxp_nomina = (int)($_POST['hid_id_cxp_nomina'] ?? 0);
+            if ($id_cxp_nomina > 0) {
+                $nomina = null;
+                if ($id_cronograma > 0 && !isset($errores['err-new-cronograma'])) {
+                    foreach (cargar_nominas_cronograma($id_cronograma, $list_nominas_de_cronograma ?? null) as $n) {
+                        if ($n['id_cxp_nomina'] === $id_cxp_nomina) {
+                            $nomina = $n;
+                            break;
+                        }
+                    }
+                    if ($nomina === null) {
+                        $errores['err-new-cronograma'] = 'La nómina elegida ya no está disponible en este cronograma: ya tiene archivo plano o la quitaron del cronograma.';
+                    }
+                }
+
+                if (!empty($errores)) {
+                    $respuesta['errors'] = $errores;
+                    responder_json($respuesta);
+                }
+
+                $stmt_nom = requerir_stmt($crear_archivo_nomina ?? null, 'crear_archivo_nomina');
+                $pdo->beginTransaction();
+                $stmt_nom->execute([
+                    ':wnom_archivo'      => $nom_archivo,
+                    ':wid_empresa'       => $cta_origen['id_empresa'],
+                    ':wnom_empresa'      => $nom_empresa,
+                    ':wid_banco'         => $cta_origen['id_banco'],
+                    ':wind_tipocuenta'   => pg_bool($cta_origen['ind_tipocuenta']),
+                    ':wcta_empresa'      => $cta_origen['cta_empresa'],
+                    ':wfecha_aplicacion' => $fecha_aplicacion,
+                    ':wid_cronograma'    => $id_cronograma,
+                    ':wid_cxp_nomina'    => $id_cxp_nomina,
+                    ':wconcepto'         => $concepto !== '' ? mb_substr($concepto, 0, 80) : null,
+                ]);
+                $pdo->commit();
+
+                $respuesta['success']      = true;
+                $respuesta['tipo_archivo'] = 'NOMINA';
+                $respuesta['message']      = 'Archivo plano de nómina creado con ' . $nomina['cant_empleados']
+                    . ' empleado(s). Descárguelo para enviarlo al banco.';
+                responder_json($respuesta);
+            }
 
             // ---------------------------------------------------------------
             // ARMAR EL DETALLE EN EL SERVIDOR
@@ -799,9 +983,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 if (!empty($sin_cuenta)) {
                     $errores['err-new-cronograma'] = 'Sin cuenta bancaria activa: ' . implode(', ', $sin_cuenta)
-                        . '. Regístrela en Bancos por Proveedor antes de generar el archivo.';
+                        . '. El líder de Tesorería debe registrarla en Bancos por Proveedor antes de generar el archivo.';
                 } elseif (empty($filas)) {
-                    $errores['err-new-cronograma'] = 'El cronograma no tiene cuotas disponibles: ya se enviaron al banco en otro archivo plano.';
+                    $errores['err-new-cronograma'] = 'El cronograma no tiene cuotas de proveedores disponibles: ya se enviaron al banco en otro archivo plano.';
                 }
             }
 
@@ -810,13 +994,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 responder_json($respuesta);
             }
 
-            $stmt_ins_enc = requerir_stmt($ins_enc_archivo_plano ?? null, 'ins_enc_archivo_plano');
-            $stmt_ins_det = requerir_stmt($ins_det_archivo_plano ?? null, 'ins_det_archivo_plano');
-            $stmt_id      = requerir_stmt($get_id_archivo_recien_creado ?? null, 'get_id_archivo_recien_creado');
+            // Encabezado + líneas en UNA sola llamada (fun_crear_archivo_plano),
+            // dentro de una transacción: si una línea falla, rollBack y no queda
+            // nada creado.
+            $stmt_crear = requerir_stmt($crear_archivo_plano ?? null, 'crear_archivo_plano');
+
+            $detalle_json = [];
+            foreach ($filas as $fila) {
+                $detalle_json[] = [
+                    'id_cronograma'  => $fila['id_cronograma'],
+                    'id_factura'     => $fila['id_factura'],
+                    'id_cuota'       => $fila['id_cuota'],
+                    'id_tipo'        => $fila['id_tipo'],
+                    'id_proveedor'   => $fila['id_proveedor'],
+                    'nom_tercero'    => $fila['nom_tercero'],
+                    'id_banco'       => $fila['id_banco'],
+                    'ind_tipocuenta' => es_verdadero($fila['ind_tipocuenta']),
+                    'cta_proveedor'  => $fila['cta_proveedor'],
+                    'concepto'       => mb_substr((string)$fila['concepto'], 0, 80),
+                ];
+            }
 
             $pdo->beginTransaction();
-
-            $stmt_ins_enc->execute([
+            $stmt_crear->execute([
                 ':wnom_archivo'      => $nom_archivo,
                 ':wid_empresa'       => $cta_origen['id_empresa'],
                 ':wnom_empresa'      => $nom_empresa,
@@ -824,34 +1024,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':wind_tipocuenta'   => pg_bool($cta_origen['ind_tipocuenta']),
                 ':wcta_empresa'      => $cta_origen['cta_empresa'],
                 ':wfecha_aplicacion' => $fecha_aplicacion,
+                ':wdetalle'          => json_encode($detalle_json, JSON_UNESCAPED_UNICODE),
             ]);
-
-            $stmt_id->execute([
-                ':wnom_archivo' => $nom_archivo,
-                ':wid_empresa'  => $cta_origen['id_empresa'],
-                ':wcta_empresa' => $cta_origen['cta_empresa'],
-            ]);
-            $id_nuevo = (int)$stmt_id->fetchColumn();
-            if ($id_nuevo <= 0) {
-                throw new Exception('No se pudo recuperar el encabezado del archivo plano recién creado.');
-            }
-
-            foreach ($filas as $fila) {
-                $stmt_ins_det->execute([
-                    ':wid_archivo_plano' => $id_nuevo,
-                    ':wid_cronograma'    => $fila['id_cronograma'],
-                    ':wid_factura'       => $fila['id_factura'],
-                    ':wid_cuota'         => $fila['id_cuota'],
-                    ':wid_tipo'          => $fila['id_tipo'],
-                    ':wid_proveedor'     => $fila['id_proveedor'],
-                    ':wnom_tercero'      => $fila['nom_tercero'],
-                    ':wid_banco'         => $fila['id_banco'],
-                    ':wind_tipocuenta'   => pg_bool($fila['ind_tipocuenta']),
-                    ':wcta_proveedor'    => $fila['cta_proveedor'],
-                    ':wconcepto'         => substr($fila['concepto'], 0, 80),
-                ]);
-            }
-
             $pdo->commit();
 
             $respuesta['success'] = true;
@@ -950,9 +1124,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             responder_json($respuesta);
         }
 
-        // ---------- DEVOLVER UN ARCHIVO AL MÓDULO QUE LO ENVIÓ ----------
-        // Nómina o Financiero. Solo si no se ha descargado. Se borra el archivo
-        // y los empleados / cuotas quedan otra vez pendientes de envío allá.
+        // ---------- ANULAR UN ARCHIVO DE NÓMINA / DEVOLVER UNO DE INVERSIONES ----------
+        // Solo si no se ha descargado. Se borra el archivo y:
+        //   - Nómina (cxp-nomina 30-nov): la nómina vuelve a quedar programada
+        //     en su cronograma, para generar otro archivo. Para devolverla a
+        //     Gestión Humana: quitarla del cronograma y usar «Devolver» en
+        //     Cuentas por pagar → Nómina. (Un archivo viejo, que Nómina enviaba
+        //     directo, sí vuelve a Nómina.)
+        //   - Inversiones: las cuotas quedan otra vez pendientes en Financiero.
         // (btn_devolver_nomina es el nombre anterior del botón: se sigue aceptando)
         if (isset($_POST['btn_devolver_archivo']) || isset($_POST['btn_devolver_nomina'])) {
             $id_archivo_plano = (int)($_POST['hid_id_archivo_plano'] ?? 0);
@@ -961,13 +1140,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $enc = leer_enc_archivo($id_archivo_plano, $get_enc_archivo_plano ?? null);
             if (!es_externo($enc)) {
-                throw new Exception('Solo se pueden devolver archivos que envió Nómina o Financiero.');
+                throw new Exception('Solo se pueden anular archivos de nómina o devolver archivos de inversiones.');
             }
 
-            $stmt_dev = tipo_archivo($enc) === 'NOMINA'
-                ? requerir_stmt($devolver_nomina    ?? null, 'devolver_nomina')
-                : requerir_stmt($devolver_inversion ?? null, 'devolver_inversion');
-            $stmt_dev->execute([':wid_archivo_plano' => $id_archivo_plano]);
+            if (tipo_archivo($enc) === 'NOMINA') {
+                $stmt_anu = requerir_stmt($anular_archivo_nomina ?? null, 'anular_archivo_nomina');
+                $stmt_anu->execute([':wid_archivo_plano' => $id_archivo_plano]);
+                $destino = (string)$stmt_anu->fetchColumn();
+
+                $respuesta['success'] = true;
+                $respuesta['message'] = $destino === 'NOMINA'
+                    ? 'Archivo anulado. Era un archivo enviado directo por Nómina: los empleados vuelven a Liquidar Nómina para corregir y reenviar.'
+                    : 'Archivo anulado. La nómina sigue programada en su cronograma: puede generar otro archivo.';
+                responder_json($respuesta);
+            }
+
+            requerir_stmt($devolver_inversion ?? null, 'devolver_inversion')
+                ->execute([':wid_archivo_plano' => $id_archivo_plano]);
 
             $respuesta['success'] = true;
             $respuesta['message'] = 'Archivo devuelto a ' . modulo_origen($enc) . '. Allá pueden corregir y volver a enviarlo.';
@@ -982,16 +1171,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
             $pdo->rollBack();
         }
-        $mensaje = limpiar_error_pgsql($e->getMessage());
-        if (empty($mensaje)) {
-            $mensaje = $e->getMessage();
-        }
+        $mensaje = erp_limpiar_error_pg($e);   // librería común: mensaje claro, detalle técnico al log
 
         // Errores de los modales rápidos que se muestran debajo de su campo
         if (isset($_POST['btn_nuevo_banco']) &&
             (stripos($mensaje, 'ya existe') !== false ||
-             stripos($mensaje, 'duplicate key') !== false ||
-             stripos($mensaje, 'llave duplicada') !== false)) {
+             $e->getCode() === '23505')) {   // SQLSTATE llave duplicada
             $respuesta['errors'] = ['err-banco-id' => 'Ya existe un banco registrado con ese código.'];
             responder_json($respuesta);
         }
@@ -999,13 +1184,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $respuesta['errors'] = ['err-ctaemp-cta' => $mensaje];
             responder_json($respuesta);
         }
-        if (isset($_POST['btn_nueva_cta_proveedor']) && stripos($mensaje, 'ya está registrada') !== false) {
-            $respuesta['errors'] = ['err-ctaprov-cta' => $mensaje];
-            responder_json($respuesta);
-        }
 
         $respuesta['message']      = $mensaje;
-        $respuesta['debug_origen'] = basename($e->getFile()) . ':' . $e->getLine();
+        error_log('archivo_plano.php: ' . basename($e->getFile()) . ':' . $e->getLine());   // el origen va al log, no al usuario
         responder_json($respuesta);
     }
 }
@@ -1017,7 +1198,7 @@ $list_enc_archivo_plano->execute();
 $archivos = $list_enc_archivo_plano->fetchAll(PDO::FETCH_ASSOC);
 
 // Tres secciones: archivos de proveedores (los arma Tesorería desde un
-// cronograma), de nómina (los envía Gestión Humana) y de inversiones (los
+// cronograma), de nómina (también desde un cronograma) y de inversiones (los
 // envía el área Financiera). El tipo sale de la tabla de detalle.
 $arch_prov = array_values(array_filter($archivos, fn($a) => tipo_archivo($a) === 'PROVEEDORES'));
 $arch_nom  = array_values(array_filter($archivos, fn($a) => tipo_archivo($a) === 'NOMINA'));
@@ -1077,8 +1258,21 @@ function datos_archivo(array $a): array {
         // Para la lista
         'total'            => (float)$a['total'],
         'cant_lineas'      => (int)$a['cant_lineas'],
+        'cant_descargas'   => (int)($a['cant_descargas'] ?? 0),
+        // Alertas de seguridad (banner, filtro "Con alertas" y etiqueta en la fila)
+        'cant_desc_distintas'  => (int)($a['cant_desc_distintas'] ?? 0),
+        'cant_inconsistencias' => (int)($a['cant_inconsistencias'] ?? 0),
+        'cant_con_respuesta'   => (int)($a['cant_con_respuesta'] ?? 0),
+        'foto_cant'        => $a['cant_lineas_gen'] !== null ? (int)$a['cant_lineas_gen'] : null,
+        'foto_total'       => $a['val_total_gen']   !== null ? (float)$a['val_total_gen'] : null,
         'nom_aprobados'    => (int)($a['nom_aprobados'] ?? 0),
         'nom_rechazados'   => (int)($a['nom_rechazados'] ?? 0),
+        // (cxp-nomina 30-nov) Cronograma y nómina por pagar de la que salió
+        // (vacíos en los archivos viejos que Nómina enviaba directo)
+        'id_cronograma'    => $a['id_cronograma'] ?? null,
+        'nom_cronograma'   => $a['nom_cronograma'] ?? null,
+        'id_cxp_nomina'    => $a['id_cxp_nomina'] ?? null,
+        'nom_cxp_nomina'   => $a['nom_cxp_nomina'] ?? null,
         'ano_nomina'       => $a['ano_nomina'] ?? null,
         'mes_nomina'       => $a['mes_nomina'] ?? null,
         'val_periodo'      => $a['val_periodo'] ?? null,
@@ -1112,29 +1306,37 @@ ob_start();
     <div class="module-header">
         <div class="module-header-text">
             <h1>Archivo plano</h1>
-            <p>Archivos de pago para el banco: proveedores (se arman aquí), nómina e inversiones (los envían otros módulos).</p>
+            <p>Archivos de pago para el banco: proveedores y nómina (se arman aquí desde un cronograma) e inversiones (las envía Financiero).</p>
         </div>
         <div class="module-header-acciones">
             <button type="button" id="btn-add-archivo" class="btn btn-primary"><i class="fas fa-plus"></i> Nuevo archivo plano</button>
         </div>
     </div>
 
+    <!-- ALERTAS DE SEGURIDAD: solo aparece si algún archivo (de cualquier sección)
+         tiene inconsistencias en la respuesta del banco o descargas distintas a la
+         foto. Lo llena archivo_plano.js (pintarAlertasSeguridad). -->
+    <div id="ap-banner-seguridad" class="ap-banner-seg" role="alert" hidden></div>
+
     <!-- SECCIONES -->
     <div class="ap-tabs" role="tablist" aria-label="Tipo de archivo">
         <button type="button" class="ap-tab active" role="tab" aria-selected="true" data-tab="proveedores">
             <i class="fas fa-truck"></i> Proveedores
             <span class="ap-tab-count"><?= $st_prov['total'] ?></span>
+            <span class="ap-tab-seg" id="ap-tab-seg-proveedores" hidden></span>
         </button>
         <button type="button" class="ap-tab" role="tab" aria-selected="false" data-tab="nomina">
             <i class="fas fa-users"></i> Nómina
             <span class="ap-tab-count"><?= $st_nom['total'] ?></span>
+            <span class="ap-tab-seg" id="ap-tab-seg-nomina" hidden></span>
             <?php if ($st_nom['por_generar'] > 0): ?>
-                <span class="ap-tab-alerta" title="Archivos enviados por Gestión Humana que aún no se han descargado"><?= $st_nom['por_generar'] ?> por generar</span>
+                <span class="ap-tab-alerta" title="Archivos de nómina que aún no se han descargado"><?= $st_nom['por_generar'] ?> por generar</span>
             <?php endif; ?>
         </button>
         <button type="button" class="ap-tab" role="tab" aria-selected="false" data-tab="inversiones">
             <i class="fas fa-hand-holding-dollar"></i> Inversiones
             <span class="ap-tab-count"><?= $st_inv['total'] ?></span>
+            <span class="ap-tab-seg" id="ap-tab-seg-inversiones" hidden></span>
             <?php if ($st_inv['por_generar'] > 0): ?>
                 <span class="ap-tab-alerta" title="Archivos enviados por el área Financiera que aún no se han descargado"><?= $st_inv['por_generar'] ?> por generar</span>
             <?php endif; ?>
@@ -1177,32 +1379,18 @@ ob_start();
         </div>
     </div>
 
-    <!-- Avisos de las secciones Nómina e Inversiones -->
-    <p class="config-hint ap-hint-seccion" data-seccion="nomina" hidden>
-        <i class="fas fa-info-circle"></i>
-        <span>Gestión Humana envía estos archivos con «Enviar a Tesorería». Antes de descargarlos puede
-        cambiar la cuenta de origen y la fecha (<i class="fas fa-pen"></i>) o devolverlos a Nómina
-        (<i class="fas fa-rotate-left"></i>). La respuesta del banco se carga en Historial de Pagos.</span>
-    </p>
-    <p class="config-hint ap-hint-seccion" data-seccion="inversiones" hidden>
-        <i class="fas fa-info-circle"></i>
-        <span>El área Financiera envía aquí las cuotas aprobadas de las inversiones (dividendos, rendimientos y
-        devolución de capital). Antes de descargarlos puede cambiar la cuenta de origen y la fecha
-        (<i class="fas fa-pen"></i>) o devolverlos a Financiero (<i class="fas fa-rotate-left"></i>).
-        La respuesta del banco se carga en Historial de Pagos.</span>
-    </p>
-
     <!-- Filtros (componente "filtros": píldoras con conteo). Aplican a la sección activa -->
     <div class="filter-bar">
         <div class="filter-row">
             <div class="search-wrapper">
                 <span class="search-icon"><i class="fas fa-search"></i></span>
-                <input type="search" id="archivo-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por nombre, banco o cuenta...">
+                <input type="search" id="archivo-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por nombre, banco o cuenta..." data-texto="busqueda">
             </div>
             <div class="filter-toggle-group" role="group" aria-label="Estado" data-para="archivo-filtro-estado">
                 <button type="button" class="filter-toggle active" data-valor="all" aria-pressed="true">Todos <span class="count" id="arc-cnt-all"></span></button>
                 <button type="button" class="filter-toggle" data-valor="generado" aria-pressed="false">Generados <span class="count" id="arc-cnt-generado"></span></button>
                 <button type="button" class="filter-toggle" data-valor="pendiente" aria-pressed="false">Por generar <span class="count" id="arc-cnt-pendiente"></span></button>
+                <button type="button" class="filter-toggle ap-filtro-alertas" data-valor="alertas" aria-pressed="false" id="arc-btn-alertas" hidden><i class="fas fa-shield-halved" aria-hidden="true"></i> Con alertas <span class="count" id="arc-cnt-alertas"></span></button>
             </div>
             <input type="hidden" id="archivo-filtro-estado" value="all">
             <button type="button" id="btn-clear-filters" class="btn-clear-filter" hidden><i class="fas fa-eraser"></i> Limpiar</button>
@@ -1218,7 +1406,7 @@ ob_start();
                     <tr>
                         <th>Archivo</th>
                         <th>Cuenta de origen</th>
-                        <th class="text-right">Pagos</th>
+                        <th>Pagos</th>
                         <th>Aplicación</th>
                         <th>Generación</th>
                         <th>Estado</th>
@@ -1233,7 +1421,7 @@ ob_start();
                         <th>Archivo</th>
                         <th>Periodo</th>
                         <th>Cuenta de origen</th>
-                        <th class="text-right">Empleados</th>
+                        <th>Empleados</th>
                         <th>Aplicación</th>
                         <th>Generación</th>
                         <th>Estado</th>
@@ -1248,7 +1436,7 @@ ob_start();
                         <th>Archivo</th>
                         <th>Inversores</th>
                         <th>Cuenta de origen</th>
-                        <th class="text-right">Cuotas</th>
+                        <th>Cuotas</th>
                         <th>Aplicación</th>
                         <th>Generación</th>
                         <th>Estado</th>
@@ -1262,48 +1450,56 @@ ob_start();
 </div>
 
 <!-- MODAL: NUEVO ARCHIVO PLANO -->
-<!-- Dos columnas (datos del archivo | pagos a incluir) para que el modal quepa
-     en pantalla sin scroll. La lista de proveedores tiene su propio scroll. -->
+<!-- (01-dic) Ventana de tamaño fijo: arriba los datos del archivo en una fila;
+     luego el cronograma y qué se paga; una barra con el resumen (pagos,
+     proveedores y total) y los avisos; y la tabla de proveedores con 4 por
+     página (paginador en el pie). No crece con la cantidad de proveedores. -->
 <div id="modal-new-archivo" class="modal-overlay hidden">
-    <div class="modal-box modal-box-xl">
+    <div class="modal-box modal-box-xl ap-nuevo-box">
         <div class="modal-header">
             <div>
                 <h3>Nuevo archivo plano</h3>
-                <p>Arme el archivo de pagos a partir de un cronograma</p>
+                <p>Arme el archivo de pagos (proveedores o nómina) a partir de un cronograma</p>
             </div>
             <button type="button" class="modal-close btn-close-new-modal" aria-label="Cerrar"><i class="fas fa-times"></i></button>
         </div>
-        <div class="modal-body">
-            <form id="new-archivo-form" class="ap-layout" novalidate>
+        <div class="modal-body ap-nuevo-body">
+            <form id="new-archivo-form" class="ap-nuevo" novalidate>
                 <input type="hidden" name="btn_nuevo" value="1">
                 <input type="hidden" name="hid_ctas_proveedor" id="hid-ctas-proveedor" value="">
+                <!-- (cxp-nomina 30-nov) > 0: el archivo es de esta nómina del cronograma -->
+                <input type="hidden" name="hid_id_cxp_nomina" id="hid-id-cxp-nomina" value="">
 
-                <!-- COLUMNA IZQUIERDA: DATOS DEL ARCHIVO -->
-                <div class="ap-col">
-                    <div class="form-field">
-                        <div class="label-row">
-                            <label class="form-label" for="new-cta-empresa">Cuenta de Origen (Empresa) <span class="required">*</span></label>
-                            <button type="button" class="btn-link-inline" id="btn-open-ctaemp-rapida">
-                                <i class="fas fa-plus"></i> Nueva cuenta
-                            </button>
+                <!-- (01-dic) Ventana de TAMAÑO FIJO: los datos del archivo, el cronograma y qué se
+                     paga, una barra (resumen + avisos) y la tabla de proveedores con 4 por página
+                     (paginador en el pie). Todas las filas siguen en la página y el JS solo
+                     oculta las de otras páginas: la cuenta elegida de cada proveedor no se pierde. -->
+
+                <!-- DATOS DEL ARCHIVO (cada campo con una línea de ayuda de alto fijo) -->
+                <section class="ap-bloque" aria-label="Datos del archivo">
+                    <div class="ap-datos-grid">
+                        <div class="form-field ap-campo-cuenta">
+                            <div class="label-row">
+                                <label class="form-label" for="new-cta-empresa">Cuenta de origen (empresa) <span class="required">*</span></label>
+                                <button type="button" class="btn-link-inline" id="btn-open-ctaemp-rapida">
+                                    <i class="fas fa-plus"></i> Nueva cuenta
+                                </button>
+                            </div>
+                            <select id="new-cta-empresa" name="sel_cta_empresa" class="form-input" title="El archivo se envía al banco de esta cuenta, y de ella sale el dinero">
+                                <option value=""><?= empty($ctas_empresa_disp) ? 'No hay cuentas registradas' : 'Seleccione...' ?></option>
+                                <?php foreach ($ctas_empresa_disp as $ce): ?>
+                                    <option value="<?= htmlspecialchars($ce['id_empresa']) ?>:<?= htmlspecialchars($ce['cta_empresa']) ?>"
+                                            data-empresa="<?= htmlspecialchars($ce['nom_empresa'] . ' · ' . $ce['id_empresa']) ?>">
+                                        <?= htmlspecialchars($ce['nom_banco']) ?> — <?= htmlspecialchars($ce['cta_empresa']) ?> (<?= tipo_cuenta_txt($ce['ind_tipocuenta']) ?>)
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                            <span class="ap-empresa field-hint" id="new-empresa-info"></span>
+                            <span class="field-error" id="err-new-cuenta-empresa"></span>
                         </div>
-                        <select id="new-cta-empresa" name="sel_cta_empresa" class="form-input" title="El archivo se envía al banco de esta cuenta, y de ella sale el dinero">
-                            <option value=""><?= empty($ctas_empresa_disp) ? 'No hay cuentas registradas' : 'Seleccione...' ?></option>
-                            <?php foreach ($ctas_empresa_disp as $ce): ?>
-                                <option value="<?= htmlspecialchars($ce['id_empresa']) ?>:<?= htmlspecialchars($ce['cta_empresa']) ?>"
-                                        data-empresa="<?= htmlspecialchars($ce['nom_empresa'] . ' · ' . $ce['id_empresa']) ?>">
-                                    <?= htmlspecialchars($ce['nom_banco']) ?> — <?= htmlspecialchars($ce['cta_empresa']) ?> (<?= tipo_cuenta_txt($ce['ind_tipocuenta']) ?>)
-                                </option>
-                            <?php endforeach; ?>
-                        </select>
-                        <span class="ap-empresa" id="new-empresa-info"></span>
-                        <span class="field-error" id="err-new-cuenta-empresa"></span>
-                    </div>
 
-
-                    <div class="form-grid">
                         <div class="form-field">
-                            <label class="form-label">Fecha de Aplicación <span class="required">*</span></label>
+                            <label class="form-label" for="new-fecha-aplicacion-btn">Fecha de aplicación <span class="required">*</span></label>
                             <input type="hidden" id="new-fecha-aplicacion" name="dat_fecha_aplicacion" value="<?= $fecha_sugerida ?>" data-sugerida="<?= $fecha_sugerida ?>">
                             <button type="button" class="form-input dp-trigger" id="new-fecha-aplicacion-btn"
                                     data-target="new-fecha-aplicacion" data-min="<?= $hoy ?>" data-formato="corto"
@@ -1311,54 +1507,73 @@ ob_start();
                                 <span class="dp-trigger-texto vacio">Seleccione una fecha</span>
                                 <i class="fas fa-calendar-alt"></i>
                             </button>
+                            <span class="field-hint" title="Solo <?= $dias_pago ? htmlspecialchars(nombres_dias($dias_pago)) : 'días de pago' ?> que no sean festivo.">Solo <?= $dias_pago ? htmlspecialchars(nombres_dias($dias_pago)) : 'días de pago' ?> que no sean festivo.</span>
                             <span class="field-error" id="err-new-fecha"></span>
                         </div>
-                    </div>
 
-                    <div class="form-grid">
                         <div class="form-field">
-                            <label class="form-label">Nombre del Archivo <span class="required">*</span></label>
-                            <input type="text" id="new-nom-archivo" name="txt_nom_archivo" class="form-input" placeholder="Ej: pagos_julio" minlength="3" maxlength="30">
+                            <label class="form-label" for="new-nom-archivo">Nombre del archivo <span class="required">*</span></label>
+                            <input type="text" id="new-nom-archivo" name="txt_nom_archivo" class="form-input" placeholder="Ej: Pagos julio" minlength="3" maxlength="30" data-texto="nombre" data-error="err-new-nombre">
+                            <span class="field-hint">Entre 3 y 30 caracteres.</span>
                             <span class="field-error" id="err-new-nombre"></span>
                         </div>
+
                         <div class="form-field">
-                            <label class="form-label">Concepto</label>
-                            <input type="text" id="new-concepto" name="txt_concepto" class="form-input" placeholder="Opcional" maxlength="80"
-                                   title='Si se deja vacío, cada pago lleva "Pago factura N cuota N"'>
+                            <label class="form-label" for="new-concepto">Concepto</label>
+                            <input type="text" id="new-concepto" name="txt_concepto" class="form-input" placeholder="Opcional" maxlength="80" data-texto="texto">
+                            <span class="field-hint" id="new-concepto-hint">Si lo deja vacío, cada pago lleva "Pago factura N cuota N".</span>
                             <span class="field-error" id="err-new-concepto"></span>
                         </div>
                     </div>
-                </div>
+                </section>
 
-                <!-- COLUMNA DERECHA: PAGOS A INCLUIR -->
-                <div class="ap-col ap-col-pagos">
-                    <div class="form-field">
-                        <label class="form-label">Cronograma Pendiente <span class="required">*</span></label>
-                        <select id="new-id-cronograma" class="form-input" name="sel_id_cronograma">
-                            <option value="">Seleccione...</option>
-                            <?php foreach ($cronogramas_pend as $cr): ?>
-                                <option value="<?= htmlspecialchars($cr['id_cronograma']) ?>">
-                                    <?= htmlspecialchars($cr['nom_cronograma']) ?> — <?= htmlspecialchars(date('d/m/Y', strtotime($cr['fec_programacion']))) ?> — $<?= number_format((float)$cr['total_a_pagar'], 0, ',', '.') ?>
-                                </option>
-                            <?php endforeach; ?>
-                        </select>
-                        <span class="field-error" id="err-new-cronograma"></span>
+                <!-- PAGOS A INCLUIR -->
+                <section class="ap-bloque ap-bloque-pagos" aria-label="Pagos a incluir">
+                    <div class="ap-pagos-grid">
+                        <div class="form-field ap-campo-crono">
+                            <label class="form-label" for="new-id-cronograma">Cronograma pendiente <span class="required">*</span></label>
+                            <select id="new-id-cronograma" class="form-input" name="sel_id_cronograma">
+                                <option value="">Seleccione...</option>
+                                <?php foreach ($cronogramas_pend as $cr): ?>
+                                    <option value="<?= htmlspecialchars($cr['id_cronograma']) ?>">
+                                        <?= htmlspecialchars($cr['nom_cronograma']) ?> — <?= htmlspecialchars(date('d/m/Y', strtotime($cr['fec_programacion']))) ?> — $<?= number_format((float)$cr['total_a_pagar'], 0, ',', '.') ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                            <span class="field-error" id="err-new-cronograma"></span>
+                        </div>
+                        <!-- (cxp-nomina 30-nov) Qué se paga en este archivo: las cuotas de proveedores
+                             o una de las nóminas del cronograma. (01-dic) Ahora es un selector (antes una
+                             tarjeta por opción, que hacía crecer la ventana). Lo llena archivo_plano.js -->
+                        <div class="form-field ap-campo-origen">
+                            <label class="form-label" for="ap-origen-sel">¿Qué se paga en este archivo?</label>
+                            <select id="ap-origen-sel" class="form-input" disabled>
+                                <option value="">Elija primero el cronograma</option>
+                            </select>
+                        </div>
                     </div>
 
-                    <p class="config-hint" id="prov-cuentas-hint">Seleccione un cronograma para ver los proveedores a pagar.</p>
-                    <div id="prov-cuentas-list" class="cuota-picker-list" style="display:none"></div>
-                    <div id="prov-cuentas-total" class="picker-total" style="display:none"></div>
-                </div>
+                    <!-- Barra de alto fijo: resumen (pagos, proveedores, total) y avisos cortos -->
+                    <div class="ap-barra">
+                        <div id="prov-cuentas-total" class="ap-resumen" style="display:none" aria-live="polite"></div>
+                        <div id="ap-avisos" class="ap-avisos" role="status"></div>
+                    </div>
+
+                    <!-- Área de alto fijo: la tabla, o el mensaje (vacío / cargando / error) en su lugar -->
+                    <div class="ap-area">
+                        <div id="prov-cuentas-hint" class="ap-pagos-msg vacio" role="status"></div>
+                        <div id="prov-cuentas-list" class="ap-prov-tabla" style="display:none"></div>
+                    </div>
+                </section>
             </form>
         </div>
         <div class="modal-footer">
-            <p class="field-hint ap-nota">
-                <i class="fas fa-info-circle"></i>
-                Fecha: solo <?= $dias_pago ? htmlspecialchars(nombres_dias($dias_pago)) : 'días de pago' ?> que no sean festivo.
-                Sin concepto, cada pago lleva "Pago factura N cuota N".
-            </p>
-            <button type="button" class="btn btn-secondary btn-cancel-new-modal">Cancelar</button>
-            <button type="button" id="new-btn-save" class="btn btn-primary"><i class="fas fa-save"></i> Crear Archivo Plano</button>
+            <!-- (01-dic) Paginador de los proveedores (4 por página), el mismo de las otras ventanas -->
+            <div class="cxpn-emp-pag-slot" id="ap-pag-slot"></div>
+            <div class="ap-footer-btns">
+                <button type="button" class="btn btn-secondary btn-cancel-new-modal">Cancelar</button>
+                <button type="button" id="new-btn-save" class="btn btn-primary"><i class="fas fa-save"></i> Crear archivo plano</button>
+            </div>
         </div>
     </div>
 </div>
@@ -1393,7 +1608,7 @@ ob_start();
                 </div>
                 <div class="form-field">
                     <label class="form-label" for="ctaemp-cta">Número de Cuenta <span class="required">*</span></label>
-                    <input type="text" id="ctaemp-cta" name="txt_ctaemp_cta" class="form-input" placeholder="Ej: 1234567890" minlength="10" maxlength="16" inputmode="numeric">
+                    <input type="text" id="ctaemp-cta" name="txt_ctaemp_cta" class="form-input" placeholder="Ej: 1234567890" minlength="10" maxlength="16" inputmode="numeric" data-texto="numero" data-error="err-ctaemp-cta">
                     <span class="field-error" id="err-ctaemp-cta"></span>
                 </div>
                 <div class="form-field">
@@ -1413,60 +1628,6 @@ ob_start();
     </div>
 </div>
 
-<!-- MODAL RÁPIDO: NUEVA CUENTA DE UN PROVEEDOR DEL CRONOGRAMA -->
-<div id="modal-ctaprov-rapida" class="modal-overlay modal-nested hidden">
-    <div class="modal-box modal-box-sm">
-        <div class="modal-header">
-            <div>
-                <h3>Nueva cuenta del proveedor</h3>
-                <p>Se agrega a sus cuentas y queda elegida en este archivo</p>
-            </div>
-            <button type="button" class="modal-close btn-close-ctaprov-modal" aria-label="Cerrar"><i class="fas fa-times"></i></button>
-        </div>
-        <div class="modal-body">
-            <form id="ctaprov-rapida-form" novalidate>
-                <input type="hidden" name="btn_nueva_cta_proveedor" value="1">
-                <input type="hidden" name="hid_ctaprov_proveedor" id="ctaprov-proveedor-hid" value="">
-                <div class="form-field">
-                    <label class="form-label">Proveedor</label>
-                    <input type="text" id="ctaprov-proveedor-display" class="form-input" disabled>
-                </div>
-                <div class="form-field">
-                    <div class="label-row">
-                        <label class="form-label" for="ctaprov-banco">Banco <span class="required">*</span></label>
-                        <button type="button" class="btn-link-inline btn-open-banco-rapido" data-destino="ctaprov-banco">
-                            <i class="fas fa-plus"></i> Nuevo banco
-                        </button>
-                    </div>
-                    <select id="ctaprov-banco" name="sel_ctaprov_banco" class="form-input select-banco">
-                        <option value=""><?= empty($bancos) ? 'No hay bancos registrados' : 'Seleccione...' ?></option>
-                        <?php foreach ($bancos as $b): ?>
-                            <option value="<?= htmlspecialchars($b['id_banco']) ?>"><?= htmlspecialchars($b['nom_banco']) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                    <span class="field-error" id="err-ctaprov-banco"></span>
-                </div>
-                <div class="form-field">
-                    <label class="form-label" for="ctaprov-cta">Número de Cuenta <span class="required">*</span></label>
-                    <input type="text" id="ctaprov-cta" name="txt_ctaprov_cta" class="form-input" placeholder="Ej: 1234567890" minlength="10" maxlength="16" inputmode="numeric">
-                    <span class="field-error" id="err-ctaprov-cta"></span>
-                </div>
-                <div class="form-field">
-                    <label class="form-label" for="ctaprov-tipocuenta">Tipo de Cuenta</label>
-                    <select id="ctaprov-tipocuenta" name="sel_ctaprov_tipocuenta" class="form-input">
-                        <option value="false">Ahorros</option>
-                        <option value="true">Corriente</option>
-                    </select>
-                </div>
-            </form>
-        </div>
-        <div class="modal-footer">
-            <button type="button" class="btn btn-secondary btn-cancel-ctaprov-modal">Cancelar</button>
-            <button type="button" id="ctaprov-rapida-save" class="btn btn-primary"><i class="fas fa-save"></i> Guardar</button>
-        </div>
-    </div>
-</div>
-
 <!-- MODAL ANIDADO: NUEVO BANCO (lo abren los dos modales de cuenta) -->
 <div id="modal-banco-rapido" class="modal-overlay modal-nested modal-nested-2 hidden">
     <div class="modal-box modal-box-sm">
@@ -1482,12 +1643,12 @@ ob_start();
                 <input type="hidden" name="btn_nuevo_banco" value="1">
                 <div class="form-field">
                     <label class="form-label" for="banco-rapido-id">Código del Banco <span class="required">*</span></label>
-                    <input type="text" id="banco-rapido-id" name="txt_banco_id" class="form-input" placeholder="Ej: 0001234" minlength="6" maxlength="10">
+                    <input type="text" id="banco-rapido-id" name="txt_banco_id" class="form-input" placeholder="Ej: 0001234" minlength="6" maxlength="10" data-texto="sigla" data-error="err-banco-id">
                     <span class="field-error" id="err-banco-id"></span>
                 </div>
                 <div class="form-field">
                     <label class="form-label" for="banco-rapido-nombre">Nombre del Banco <span class="required">*</span></label>
-                    <input type="text" id="banco-rapido-nombre" name="txt_banco_nombre" class="form-input" placeholder="Ej: Bancolombia" minlength="4" maxlength="50">
+                    <input type="text" id="banco-rapido-nombre" name="txt_banco_nombre" class="form-input" placeholder="Ej: Bancolombia" minlength="4" maxlength="50" data-texto="nombre" data-error="err-banco-nombre">
                     <span class="field-error" id="err-banco-nombre"></span>
                     <p class="field-hint">El banco se crea en estado Activo y queda seleccionado en la cuenta.</p>
                 </div>
@@ -1549,7 +1710,7 @@ ob_start();
                 </div>
                 <div class="form-field">
                     <label class="form-label">Nombre del Archivo <span class="required">*</span></label>
-                    <input type="text" id="edit-nom-archivo" name="txt_edit_nom_archivo" class="form-input" minlength="3" maxlength="30">
+                    <input type="text" id="edit-nom-archivo" name="txt_edit_nom_archivo" class="form-input" minlength="3" maxlength="30" data-texto="nombre" data-error="err-edit-nombre">
                     <span class="field-error" id="err-edit-nombre"></span>
                 </div>
             </form>
@@ -1561,7 +1722,7 @@ ob_start();
     </div>
 </div>
 
-<!-- MODAL: DEVOLVER ARCHIVO A NÓMINA O A FINANCIERO -->
+<!-- MODAL: ANULAR ARCHIVO DE NÓMINA / DEVOLVER ARCHIVO A FINANCIERO -->
 <div id="modal-devolver-nomina" class="modal-overlay hidden">
     <div class="modal-box modal-box-sm">
         <div class="modal-header">
@@ -1586,22 +1747,127 @@ ob_start();
 </div>
 
 <!-- MODAL: DETALLE DE ARCHIVO PLANO -->
+<!-- Arriba, fija, la ficha del archivo (estado, total y datos). Debajo, tres
+     pestañas para no saturar: "Pagos" (lo incluido y la respuesta del banco
+     por línea), "Seguridad" (inconsistencias de la respuesta del banco) y
+     "Foto y descargas" (foto de la primera descarga y bitácora de descargas).
+     Si una pestaña tiene alertas, lo muestra con una etiqueta roja.
+     (01-dic) Tamaño fijo (960px): cada pestaña tiene el mismo alto y se pagina
+     (4 pagos, 4 inconsistencias o 4 descargas por página). Todo lo llena
+     archivo_plano.js (openDetailModal, renderSeguridadDetalle y
+     activarPestanaDetalle). -->
 <div id="modal-detail" class="modal-overlay hidden">
-    <div class="modal-box modal-box-lg">
+    <div class="modal-box modal-box-lg det-box">
         <div class="modal-header">
             <div><h3 id="detail-title">Detalle de archivo plano</h3><p id="detail-subtitle">Pagos incluidos y respuesta del banco</p></div>
             <button type="button" class="modal-close" id="close-detail-modal" aria-label="Cerrar"><i class="fas fa-times"></i></button>
         </div>
-        <div class="modal-body">
+        <div class="modal-body det-body">
             <div id="detail-content"></div>
-            <h4 class="detail-subheading"><i class="fas fa-list"></i> Pagos Incluidos</h4>
-            <div id="detalle-pagos-list">
-                <div class="empty-state"><i class="fas fa-spinner fa-spin"></i><p>Cargando...</p></div>
+
+            <div class="det-tabs" role="tablist" aria-label="Secciones del detalle">
+                <button type="button" class="det-tab active" role="tab" id="det-tab-pagos" aria-selected="true" aria-controls="det-panel-pagos" data-det-tab="pagos">
+                    <i class="fas fa-list" aria-hidden="true"></i> <span id="detail-pagos-titulo">Pagos</span>
+                    <span class="det-tab-count" id="det-tab-pagos-count"></span>
+                </button>
+                <button type="button" class="det-tab" role="tab" id="det-tab-seguridad" aria-selected="false" aria-controls="det-panel-seguridad" data-det-tab="seguridad" tabindex="-1">
+                    <i class="fas fa-shield-halved" aria-hidden="true"></i> Seguridad
+                    <span class="det-tab-alerta" id="det-tab-seg-alerta" hidden></span>
+                </button>
+                <button type="button" class="det-tab" role="tab" id="det-tab-descargas" aria-selected="false" aria-controls="det-panel-descargas" data-det-tab="descargas" tabindex="-1">
+                    <i class="fas fa-camera" aria-hidden="true"></i> Foto y descargas
+                    <span class="det-tab-count" id="det-tab-desc-count"></span>
+                    <span class="det-tab-alerta" id="det-tab-desc-alerta" hidden></span>
+                </button>
+            </div>
+
+            <!-- Pestaña 1: pagos incluidos.
+                 (01-dic) Barra de una línea: respuesta del banco (izquierda) y botones
+                 de alerta (derecha); debajo la tabla con 4 pagos por página. -->
+            <div class="det-panel" id="det-panel-pagos" role="tabpanel" aria-labelledby="det-tab-pagos">
+                <div class="det-barra">
+                    <div class="det-panel-cab" id="detail-pagos-estados"></div>
+                    <div id="detail-aviso-seguridad"></div>
+                </div>
+                <div id="detalle-pagos-list" class="det-area">
+                    <div class="empty-state"><i class="fas fa-spinner fa-spin"></i><p>Cargando...</p></div>
+                </div>
+            </div>
+
+            <!-- Pestaña 2: seguridad (inconsistencias de la respuesta del banco) -->
+            <div class="det-panel" id="det-panel-seguridad" role="tabpanel" aria-labelledby="det-tab-seguridad" hidden>
+                <div id="detail-alertas"></div>
+            </div>
+
+            <!-- Pestaña 3: foto de la primera descarga y descargas -->
+            <div class="det-panel" id="det-panel-descargas" role="tabpanel" aria-labelledby="det-tab-descargas" hidden>
+                <div id="detail-seguridad"></div>
             </div>
         </div>
         <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" id="close-detail-btn">Cerrar</button>
-            <button type="button" id="detail-btn-download" class="btn btn-primary"><i class="fas fa-download"></i> Descargar CSV</button>
+            <!-- (01-dic) Paginador de la pestaña abierta (pagos, inconsistencias o descargas) -->
+            <div class="cxpn-emp-pag-slot" id="det-pag-slot"></div>
+            <div class="det-footer-btns">
+                <button type="button" class="btn btn-secondary" id="close-detail-btn">Cerrar</button>
+                <button type="button" id="detail-btn-download" class="btn btn-primary"><i class="fas fa-download"></i> Descargar CSV</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: FOTO DE LA DESCARGA (se muestra después de descargar el CSV).
+     Sin botón de cerrar a propósito: se sale solo con "Entendido".
+     data-estado (ok | warn | bad) lo pone archivo_plano.js según la descarga. -->
+<div id="modal-foto" class="modal-overlay hidden">
+    <div class="modal-box modal-box-sm ap-foto-box" id="foto-box" data-estado="ok"
+         role="alertdialog" aria-modal="true" aria-labelledby="foto-titulo" aria-describedby="foto-instruccion">
+        <div class="modal-header">
+            <div>
+                <h3 id="foto-titulo">Antes de aprobar en el banco</h3>
+                <p>Verifique el lote en el portal del banco antes de aprobarlo</p>
+            </div>
+        </div>
+        <div class="modal-body ap-foto-body">
+            <!-- Archivo descargado -->
+            <div class="ap-foto-archivo">
+                <span class="ap-foto-archivo-ico" aria-hidden="true"><i class="fas fa-file-csv"></i></span>
+                <div class="ap-foto-archivo-info">
+                    <small>Archivo descargado</small>
+                    <b id="foto-nombre"></b>
+                </div>
+            </div>
+
+            <!-- Los dos números que se comparan con el portal -->
+            <section class="ap-foto-comparar" aria-labelledby="foto-instruccion">
+                <p class="ap-foto-instruccion" id="foto-instruccion">
+                    <i class="fas fa-scale-balanced" aria-hidden="true"></i>
+                    <span>Compare estos dos números con el <strong>resumen del lote</strong> que muestra el portal del banco.</span>
+                </p>
+                <div class="ap-foto-kpis">
+                    <div class="ap-foto-kpi">
+                        <span class="ap-foto-kpi-ico" aria-hidden="true"><i class="fas fa-list-ol"></i></span>
+                        <small>Cantidad de pagos</small>
+                        <strong id="foto-cant">0</strong>
+                    </div>
+                    <div class="ap-foto-kpi">
+                        <span class="ap-foto-kpi-ico" aria-hidden="true"><i class="fas fa-sack-dollar"></i></span>
+                        <small>Valor total</small>
+                        <strong id="foto-total">$0</strong>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Regla: si no coinciden, no se aprueba -->
+            <div class="ap-foto-regla">
+                <span class="ap-foto-regla-ico" aria-hidden="true"><i class="fas fa-shield-halved"></i></span>
+                <p><strong>Si no son iguales, no apruebe.</strong> Significa que alguien modificó el archivo.</p>
+            </div>
+
+            <!-- Estado de esta descarga (lo llena archivo_plano.js) -->
+            <div id="foto-aviso-descarga" class="ap-foto-estado" role="status"></div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-primary" id="foto-btn-ok"><i class="fas fa-check"></i> Entendido</button>
         </div>
     </div>
 </div>

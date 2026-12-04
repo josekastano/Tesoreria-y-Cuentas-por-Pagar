@@ -3,7 +3,7 @@
 $pageTitle        = 'ERP ADSO — Tesorería';
 $activeModule     = 'tescxp';
 $page_title       = "ADSOERP | Cronograma de Pagos";
-$page_description = "Programación de pagos agrupando cuotas pendientes de facturas";
+$page_description = "Programación de pagos: cuotas de facturas y nóminas por pagar";
 $page_icon        = "bi-calendar2-check";
 $page_extra_css   = ['modules/tescxp/css/tcx_pantalla.css', 'modules/tescxp/css/tcx_modales.css', 'modules/tescxp/css/cronopagos.css'];
 $page_extra_js    = ['modules/tescxp/js/cronopagos.js'];
@@ -96,6 +96,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Content-Type: application/json');
     $respuesta = ['success' => false, 'message' => '', 'errors' => []];
 
+    // ---------- LISTA BLANCA (librería común erpadso/lib, paso 4) ----------
+    // Primero se valida el FORMATO de todo lo que llega y solo después se
+    // convierte con (int)/(float) o se manda a la base. Un campo vacío pasa
+    // aquí: lo obligatorio lo sigue validando cada acción más abajo.
+    // a) Datos que no digita el usuario (ocultos): aviso general.
+    $err_formato = erp_errores_formato([
+        'hid_id_cronograma'     => ['numero', 'err-hid-crono', 'Cronograma no válido.'],
+        'hid_edit_id'           => ['numero', 'err-hid-crono', 'Cronograma no válido.'],
+        'hid_del_id'            => ['numero', 'err-hid-crono', 'Cronograma no válido.'],
+        'hid_det_id_cronograma' => ['numero', 'err-hid-crono', 'Datos de la cuota no válidos.'],
+        'hid_det_id_factura'    => ['numero', 'err-hid-crono', 'Datos de la cuota no válidos.'],
+        'hid_det_id_cuota'      => ['numero', 'err-hid-crono', 'Datos de la cuota no válidos.'],
+        'hid_det_id_cxp_nomina' => ['numero', 'err-hid-crono', 'Nómina no válida.'],
+        'hid_nom_id_cronograma' => ['numero', 'err-hid-crono', 'Cronograma no válido.'],
+        'sel_id_cxp_nomina'     => ['numero', 'err-hid-crono', 'Seleccione una nómina válida.'],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['message'] = reset($err_formato);
+        echo json_encode($respuesta);
+        exit;
+    }
+    // b) Campos del formulario: el error sale debajo de cada campo.
+    $err_formato = erp_errores_formato([
+        'txt_nom_cronograma'      => ['nombre', 'err-new-nombre', erp_msg_lista_blanca('El nombre del cronograma', 'nombre')],
+        'txt_edit_nom_cronograma' => ['nombre', 'err-edit-nombre', erp_msg_lista_blanca('El nombre del cronograma', 'nombre')],
+    ]);
+    // Fechas (AAAA-MM-DD): la lista blanca no trae tipo fecha.
+    foreach (['txt_fec_programacion' => 'err-new-fecha', 'txt_edit_fec_programacion' => 'err-edit-fecha', 'hid_edit_fec_original' => 'err-edit-fecha'] as $campo_fecha => $id_err_fecha) {
+        $v_fecha = $_POST[$campo_fecha] ?? '';
+        if ($v_fecha === '') continue;
+        if (!is_string($v_fecha) || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v_fecha, $p_fecha)
+            || !checkdate((int)$p_fecha[2], (int)$p_fecha[3], (int)$p_fecha[1])) {
+            $err_formato[$id_err_fecha] = 'La fecha no es válida.';
+        }
+    }
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['errors'] = $err_formato;
+        echo json_encode($respuesta);
+        exit;
+    }
+
     try {
         // ---------- OBTENER DETALLE DE UN CRONOGRAMA (para el modal de detalle) ----------
         if (isset($_POST['btn_ver_detalle'])) {
@@ -107,8 +150,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $list_det_cronopagos->execute([':wid_cronograma' => $id_cronograma]);
             $detalle = $list_det_cronopagos->fetchAll(PDO::FETCH_ASSOC);
 
-            $respuesta['success'] = true;
-            $respuesta['detalle'] = $detalle;
+            // (cxp-nomina 30-nov) Nóminas programadas en el cronograma y, si sigue
+            // pendiente, las que se le pueden agregar
+            $list_nominas_de_cronograma->execute([':wid_cronograma' => $id_cronograma]);
+            $nominas = $list_nominas_de_cronograma->fetchAll(PDO::FETCH_ASSOC);
+
+            $disponibles = [];
+            if (!cronograma_pagado($get_estado_cronograma, $id_cronograma)) {
+                $list_cxp_nomina_por_programar->execute();
+                $disponibles = $list_cxp_nomina_por_programar->fetchAll(PDO::FETCH_ASSOC);
+            }
+
+            $respuesta['success']             = true;
+            $respuesta['detalle']             = $detalle;
+            $respuesta['nominas']             = $nominas;
+            $respuesta['nominas_disponibles'] = $disponibles;
             echo json_encode($respuesta);
             exit;
         }
@@ -118,6 +174,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $nom_cronograma   = trim($_POST['txt_nom_cronograma']  ?? '');
             $fec_programacion = trim($_POST['txt_fec_programacion'] ?? '');
             $cuotas_raw       = $_POST['hid_cuotas_seleccionadas']  ?? '';
+            $nominas_raw      = $_POST['hid_nominas_seleccionadas'] ?? '';   // (cxp-nomina 30-nov) "id,id,..."
 
             $errores = [];
 
@@ -134,17 +191,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             // Decodificar las cuotas seleccionadas: "id_factura:id_cuota,id_factura:id_cuota,..."
+            // Cada parte se valida como 'numero' ANTES de convertirla: (int)"12abc" daría 12.
             $cuotas_seleccionadas = [];
-            if (!empty($cuotas_raw)) {
+            if (!is_string($cuotas_raw)) {
+                $cuotas_raw = '';
+            }
+            if ($cuotas_raw !== '') {
                 foreach (explode(',', $cuotas_raw) as $par) {
-                    [$idf, $idc] = array_pad(explode(':', $par), 2, null);
-                    if ($idf !== null && $idc !== null && (int)$idf > 0 && (int)$idc > 0) {
+                    [$idf, $idc] = array_pad(explode(':', $par, 2), 2, '');
+                    if ($idf === '' || $idc === '' || !erp_texto_valido($idf, 'numero') || !erp_texto_valido($idc, 'numero')) {
+                        $errores['err-new-cuotas'] = 'Una de las cuotas seleccionadas no es válida. Recargue la página.';
+                        break;
+                    }
+                    if ((int)$idf > 0 && (int)$idc > 0) {
                         $cuotas_seleccionadas[] = [(int)$idf, (int)$idc];
                     }
                 }
             }
-            if (empty($cuotas_seleccionadas)) {
-                $errores['err-new-cuotas'] = 'Seleccione al menos una cuota para el cronograma.';
+            // Nóminas por pagar seleccionadas: "id_cxp_nomina,id_cxp_nomina,..."
+            // Igual que las cuotas: un id con otro formato es error, no se ignora.
+            $nominas_seleccionadas = [];
+            if (!is_string($nominas_raw)) {
+                $nominas_raw = '';
+            }
+            if ($nominas_raw !== '' && !isset($errores['err-new-cuotas'])) {
+                foreach (explode(',', $nominas_raw) as $idn) {
+                    $idn = trim($idn);
+                    if ($idn === '' || !erp_texto_valido($idn, 'numero')) {
+                        $errores['err-new-cuotas'] = 'Una de las nóminas seleccionadas no es válida. Recargue la página.';
+                        break;
+                    }
+                    if ((int)$idn > 0) {
+                        $nominas_seleccionadas[] = (int)$idn;
+                    }
+                }
+            }
+            $nominas_seleccionadas = array_values(array_unique($nominas_seleccionadas));
+
+            if (empty($cuotas_seleccionadas) && empty($nominas_seleccionadas) && !isset($errores['err-new-cuotas'])) {
+                $errores['err-new-cuotas'] = 'Seleccione al menos una cuota o una nómina para el cronograma.';
             }
 
             if (!empty($errores)) {
@@ -153,29 +238,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
 
+            // Encabezado + cuotas en UNA sola llamada (fun_crear_cronograma),
+            // dentro de una transacción: si una cuota falla, rollBack y no
+            // queda nada creado.
             $pdo->beginTransaction();
-
-            $ins_enc_cronopagos->execute([
+            $crear_cronograma->execute([
+                ':wnom_cronograma'   => $nom_cronograma,
                 ':wfec_programacion' => $fec_programacion,
-                ':wnom_cronograma'   => $nom_cronograma
+                ':wcuotas'           => json_encode(array_map(
+                    fn($c) => ['id_factura' => $c[0], 'id_cuota' => $c[1]],
+                    $cuotas_seleccionadas
+                )),
+                ':wnominas'          => json_encode(array_map(
+                    fn($n) => ['id_cxp_nomina' => $n],
+                    $nominas_seleccionadas
+                )),
             ]);
-
-            // Recuperar el id del cronograma recién creado
-            $get_max_id_cronograma->execute();   // prepare_tescxp.php §15
-            $id_nuevo = (int)$get_max_id_cronograma->fetchColumn();
-
-            foreach ($cuotas_seleccionadas as [$idFactura, $idCuota]) {
-                $ins_det_cronopagos->execute([
-                    ':wid_cronograma' => $id_nuevo,
-                    ':wid_factura'    => $idFactura,
-                    ':wid_cuota'      => $idCuota,
-                ]);
-            }
-
             $pdo->commit();
 
+            $partes = [];
+            if ($cuotas_seleccionadas)  $partes[] = count($cuotas_seleccionadas) . ' cuota(s)';
+            if ($nominas_seleccionadas) $partes[] = count($nominas_seleccionadas) . ' nómina(s)';
             $respuesta['success'] = true;
-            $respuesta['message'] = 'Cronograma creado correctamente con ' . count($cuotas_seleccionadas) . ' cuota(s).';
+            $respuesta['message'] = 'Cronograma creado correctamente con ' . implode(' y ', $partes) . '.';
             echo json_encode($respuesta);
             exit;
         }
@@ -280,6 +365,58 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
+        // ---------- AGREGAR UNA NÓMINA A UN CRONOGRAMA PENDIENTE ----------
+        // (cxp-nomina 30-nov) La nómina llega cuando el cronograma ya existe:
+        // se puede sumar a uno pendiente en vez de crear otro.
+        if (isset($_POST['btn_agregar_nomina'])) {
+            $id_cronograma = (int)($_POST['hid_nom_id_cronograma'] ?? 0);
+            $id_cxp_nomina = (int)($_POST['sel_id_cxp_nomina']     ?? 0);
+
+            if ($id_cronograma <= 0) {
+                throw new Exception('Cronograma no válido.');
+            }
+            if ($id_cxp_nomina <= 0) {
+                throw new Exception('Seleccione la nómina que va a programar.');
+            }
+            if (cronograma_pagado($get_estado_cronograma, $id_cronograma)) {
+                throw new Exception('El cronograma ya fue pagado: no admite más pagos.');
+            }
+
+            $ins_det_cronopagos_nomina->execute([
+                ':wid_cronograma' => $id_cronograma,
+                ':wid_cxp_nomina' => $id_cxp_nomina,
+            ]);
+
+            $respuesta['success'] = true;
+            $respuesta['message'] = 'Nómina agregada al cronograma. Ya puede generar su archivo plano.';
+            echo json_encode($respuesta);
+            exit;
+        }
+
+        // ---------- QUITAR UNA NÓMINA DEL CRONOGRAMA ----------
+        // Solo si no tiene archivo plano y no es el último pago del cronograma.
+        if (isset($_POST['btn_eliminar_detalle_nomina'])) {
+            $id_cronograma = (int)($_POST['hid_det_id_cronograma'] ?? 0);
+            $id_cxp_nomina = (int)($_POST['hid_det_id_cxp_nomina'] ?? 0);
+
+            if ($id_cronograma <= 0 || $id_cxp_nomina <= 0) {
+                throw new Exception('Datos de la nómina no válidos.');
+            }
+            if (cronograma_pagado($get_estado_cronograma, $id_cronograma)) {
+                throw new Exception('El cronograma ya fue pagado y no se pueden quitar pagos.');
+            }
+
+            $del_det_cronopagos_nomina->execute([
+                ':wid_cronograma' => $id_cronograma,
+                ':wid_cxp_nomina' => $id_cxp_nomina,
+            ]);
+
+            $respuesta['success'] = true;
+            $respuesta['message'] = 'Nómina quitada del cronograma. Vuelve a quedar por programar.';
+            echo json_encode($respuesta);
+            exit;
+        }
+
         // Si no se reconoce ninguna acción
         $respuesta['message'] = 'Acción no válida.';
         echo json_encode($respuesta);
@@ -287,10 +424,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     } catch (Exception $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        $mensaje = limpiar_error_pgsql($e->getMessage());
-        if (empty($mensaje)) {
-            $mensaje = $e->getMessage();
-        }
+        $mensaje = erp_limpiar_error_pg($e);   // librería común: mensaje claro, detalle técnico al log
         $respuesta['message'] = $mensaje;
         echo json_encode($respuesta);
         exit;
@@ -306,6 +440,16 @@ $cronogramas = $list_enc_cronopagos->fetchAll(PDO::FETCH_ASSOC);
 $list_cuotas_pendientes->execute();
 $cuotas_pendientes = $list_cuotas_pendientes->fetchAll(PDO::FETCH_ASSOC);
 
+// (cxp-nomina 30-nov) Nóminas recibidas de Gestión Humana que aún no están en un cronograma
+$list_cxp_nomina_por_programar->execute();
+$nominas_por_programar = $list_cxp_nomina_por_programar->fetchAll(PDO::FETCH_ASSOC);
+
+const MESES_CORTO_NOM = [1 => 'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+function periodo_nomina_txt(array $n): string {
+    return (MESES_CORTO_NOM[(int)$n['mes_nomina']] ?? $n['mes_nomina']) . ' ' . (int)$n['ano_nomina']
+         . ' · ' . ((int)$n['val_periodo'] === 1 ? '1.ª quincena' : '2.ª quincena');
+}
+
 // ============================================================
 // INICIO DEL HTML
 // ============================================================
@@ -318,7 +462,7 @@ ob_start();
     <div class="module-header">
         <div class="module-header-text">
             <h1>Cronograma de pagos</h1>
-            <p>Agrupe cuotas pendientes de facturas para programar su pago. Haga clic en un cronograma para ver sus cuotas.</p>
+            <p>Agrupe cuotas de facturas y nóminas por pagar para programar su pago. Haga clic en un cronograma para ver lo que incluye.</p>
         </div>
         <div class="module-header-acciones">
             <button type="button" id="btn-add-crono" class="btn btn-primary"><i class="fas fa-plus"></i> Nuevo cronograma</button>
@@ -366,7 +510,7 @@ ob_start();
         <div class="filter-row">
             <div class="search-wrapper">
                 <span class="search-icon"><i class="fas fa-search"></i></span>
-                <input type="search" id="crono-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por nombre o número de cronograma...">
+                <input type="search" id="crono-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por nombre o número de cronograma..." data-texto="busqueda">
             </div>
             <div class="filter-toggle-group" role="group" aria-label="Estado" data-para="crono-filtro-estado">
                 <button type="button" class="filter-toggle active" data-valor="all" aria-pressed="true">Todos <span class="count" id="cro-cnt-all"></span></button>
@@ -394,7 +538,10 @@ ob_start();
                         <tr>
                             <th>Cronograma</th>
                             <th>Fecha programada</th>
-                            <th class="text-right">Total a pagar</th>
+                            <th>Pagos</th>
+                            <th class="text-center">Total a pagar</th>
+                            <th>Archivo plano</th>
+                            <th>Avance del pago</th>
                             <th>Estado</th>
                             <th class="col-acciones">Acciones</th>
                         </tr>
@@ -487,7 +634,7 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
         <div class="modal-header">
             <div>
                 <h3>Nuevo cronograma de pagos</h3>
-                <p>Seleccione las cuotas pendientes a incluir</p>
+                <p>Seleccione las cuotas y las nóminas a incluir</p>
             </div>
             <button type="button" class="modal-close btn-close-new-modal" aria-label="Cerrar"><i class="fas fa-times"></i></button>
         </div>
@@ -495,10 +642,11 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
             <form id="new-crono-form" novalidate>
                 <input type="hidden" name="btn_nuevo" value="1">
                 <input type="hidden" name="hid_cuotas_seleccionadas" id="hid-cuotas-seleccionadas" value="">
+                <input type="hidden" name="hid_nominas_seleccionadas" id="hid-nominas-seleccionadas" value="">
                 <div class="form-grid">
                     <div class="form-field">
                         <label class="form-label">Nombre del Cronograma <span class="required">*</span></label>
-                        <input type="text" id="new-nom-crono" name="txt_nom_cronograma" class="form-input" placeholder="Ej: Pagos viernes" minlength="3" maxlength="30">
+                        <input type="text" id="new-nom-crono" name="txt_nom_cronograma" class="form-input" placeholder="Ej: Pagos viernes" minlength="3" maxlength="30" data-texto="nombre" data-error="err-new-nombre">
                         <span class="field-error" id="err-new-nombre"></span>
                     </div>
                     <div class="form-field">
@@ -520,40 +668,122 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
                     </span>
                 <?php endif; ?>
 
-                <h4 class="detail-subheading"><i class="fas fa-list-check"></i> Cuotas Pendientes Disponibles</h4>
-                <span class="field-error" id="err-new-cuotas"></span>
-                <span class="field-hint" id="cuotas-vencen-antes-info"></span>
-                <div id="cuotas-pendientes-list" class="cuota-picker-list">
-                    <?php if (empty($cuotas_pendientes)): ?>
-                        <p class="tcx-lista-msg">No hay cuotas pendientes disponibles para programar.</p>
-                    <?php else: ?>
-                        <?php foreach ($cuotas_pendientes as $cu):
-                            $clave = $cu['id_factura'] . ':' . $cu['id_cuota'];
-                        ?>
-                        <label class="cuota-picker-row">
-                            <input type="checkbox" class="cuota-checkbox"
-                                   value="<?= htmlspecialchars($clave) ?>"
-                                   data-valor="<?= htmlspecialchars($cu['val_cuota']) ?>"
-                                   data-vence="<?= htmlspecialchars($cu['fec_vencimiento']) ?>">
-                            <div class="cuota-picker-info">
-                                <span class="cuota-picker-prov"><?= htmlspecialchars($cu['nom_tercero']) ?> — Factura #<?= htmlspecialchars($cu['id_factura']) ?>, Cuota <?= htmlspecialchars($cu['id_cuota']) ?><?php if ($cu['fue_rechazada'] === 't' || $cu['fue_rechazada'] === true): ?> <span class="tag-reintento" title="El banco rechazó esta cuota en un cronograma anterior">Rechazada antes</span><?php endif; ?></span>
-                                <span class="cuota-picker-fecha">Vence: <?= htmlspecialchars(date('d/m/Y', strtotime($cu['fec_vencimiento']))) ?></span>
-                                <span class="cuota-picker-motivo">Vence antes de la fecha programada</span>
-                            </div>
-                            <span class="cuota-picker-valor">$<?= number_format((float)$cu['val_cuota'], 0, ',', '.') ?></span>
-                        </label>
-                        <?php endforeach; ?>
-                    <?php endif; ?>
+                <!-- (01-dic) Cuotas y nóminas en pestañas, con filtros y paginación (5 por página).
+                     Todas las filas siguen en la página: el JS solo oculta las que no van en la
+                     página o el filtro, así la selección y lo que se envía no cambian. -->
+                <div class="picker-tabs" role="tablist">
+                    <button type="button" class="picker-tab activa" role="tab" data-picker="cuotas" aria-selected="true">
+                        <i class="fas fa-file-invoice-dollar"></i> Cuotas<span class="picker-tab-largo"> de facturas</span>
+                        <span class="picker-tab-cnt" id="picker-cnt-cuotas">0 de <?= count($cuotas_pendientes) ?></span>
+                    </button>
+                    <button type="button" class="picker-tab" role="tab" data-picker="nominas" aria-selected="false">
+                        <i class="fas fa-users"></i> Nóminas
+                        <span class="picker-tab-cnt" id="picker-cnt-nominas">0 de <?= count($nominas_por_programar) ?></span>
+                    </button>
+                    <div class="cuota-picker-total">
+                        <span>Total seleccionado</span>
+                        <strong id="crono-total-seleccionado">$0</strong>
+                    </div>
                 </div>
-                <div class="cuota-picker-total">
-                    <span>Total seleccionado</span>
-                    <strong id="crono-total-seleccionado">$0</strong>
+                <span class="field-error" id="err-new-cuotas"></span>
+
+                <!-- ===== PESTAÑA: CUOTAS DE FACTURAS ===== -->
+                <div class="picker-panel" id="picker-panel-cuotas" data-picker="cuotas">
+                    <div class="picker-filtros">
+                        <div class="picker-buscar">
+                            <i class="fas fa-search"></i>
+                            <input type="search" class="picker-buscar-input" data-picker="cuotas" placeholder="Buscar proveedor o número de factura..." autocomplete="off">
+                        </div>
+                        <div class="picker-chips">
+                            <button type="button" class="picker-chip activa" data-picker="cuotas" data-filtro="todas">Todas</button>
+                            <button type="button" class="picker-chip" data-picker="cuotas" data-filtro="seleccionadas">Seleccionadas</button>
+                            <button type="button" class="picker-chip chip-vence" data-picker="cuotas" data-filtro="vence-antes" disabled
+                                    title="Elija primero la fecha de programación">Vencen antes del pago <span id="picker-cnt-vence">0</span></button>
+                            <button type="button" class="picker-chip" data-picker="cuotas" data-filtro="rechazadas">Rechazadas antes</button>
+                        </div>
+                    </div>
+                    <div id="cuotas-pendientes-list" class="cuota-picker-list" data-picker="cuotas">
+                        <?php if (empty($cuotas_pendientes)): ?>
+                            <p class="tcx-lista-msg">No hay cuotas pendientes disponibles para programar.</p>
+                        <?php else: ?>
+                            <div class="cuota-picker-row cuota-picker-cab">
+                                <input type="checkbox" class="picker-todas" data-picker="cuotas" title="Seleccionar todas las que coinciden con el filtro" aria-label="Seleccionar todas las cuotas que coinciden con el filtro">
+                                <span>Cuota</span>
+                                <span class="der">Valor</span>
+                            </div>
+                            <?php foreach ($cuotas_pendientes as $cu):
+                                $clave     = $cu['id_factura'] . ':' . $cu['id_cuota'];
+                                $rechazada = $cu['fue_rechazada'] === 't' || $cu['fue_rechazada'] === true;
+                            ?>
+                            <label class="cuota-picker-row" data-buscar="<?= htmlspecialchars($cu['nom_tercero'] . ' factura #' . $cu['id_factura'] . ' ' . $cu['id_factura'] . ' cuota ' . $cu['id_cuota']) ?>"<?= $rechazada ? ' data-rechazada="1"' : '' ?>>
+                                <input type="checkbox" class="cuota-checkbox"
+                                       value="<?= htmlspecialchars($clave) ?>"
+                                       data-valor="<?= htmlspecialchars($cu['val_cuota']) ?>"
+                                       data-vence="<?= htmlspecialchars($cu['fec_vencimiento']) ?>">
+                                <div class="cuota-picker-info">
+                                    <span class="cuota-picker-prov" title="<?= htmlspecialchars($cu['nom_tercero']) ?> — Factura #<?= htmlspecialchars($cu['id_factura']) ?>, Cuota <?= htmlspecialchars($cu['id_cuota']) ?>"><?= htmlspecialchars($cu['nom_tercero']) ?> — Factura #<?= htmlspecialchars($cu['id_factura']) ?>, Cuota <?= htmlspecialchars($cu['id_cuota']) ?></span>
+                                    <span class="cuota-picker-sub">
+                                        <span class="cuota-picker-fecha">Vence: <?= htmlspecialchars(date('d/m/Y', strtotime($cu['fec_vencimiento']))) ?></span>
+                                        <span class="cuota-picker-motivo">Vence antes de la fecha programada</span>
+                                        <?php if ($rechazada): ?><span class="tag-reintento" title="El banco rechazó esta cuota en un cronograma anterior">Rechazada antes</span><?php endif; ?>
+                                    </span>
+                                </div>
+                                <span class="cuota-picker-valor">$<?= number_format((float)$cu['val_cuota'], 0, ',', '.') ?></span>
+                            </label>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </div>
+                </div>
+
+                <!-- ===== PESTAÑA: NÓMINAS ===== (cxp-nomina 30-nov) -->
+                <div class="picker-panel" id="picker-panel-nominas" data-picker="nominas" hidden>
+                    <div class="picker-filtros">
+                        <div class="picker-buscar">
+                            <i class="fas fa-search"></i>
+                            <input type="search" class="picker-buscar-input" data-picker="nominas" placeholder="Buscar nómina o periodo..." autocomplete="off">
+                        </div>
+                        <div class="picker-chips">
+                            <button type="button" class="picker-chip activa" data-picker="nominas" data-filtro="todas">Todas</button>
+                            <button type="button" class="picker-chip" data-picker="nominas" data-filtro="seleccionadas">Seleccionadas</button>
+                            <button type="button" class="picker-chip" data-picker="nominas" data-filtro="reenvios">Reenvíos</button>
+                        </div>
+                    </div>
+                    <div id="nominas-pendientes-list" class="cuota-picker-list cuota-picker-nominas" data-picker="nominas">
+                        <?php if (empty($nominas_por_programar)): ?>
+                            <p class="tcx-lista-msg">No hay nóminas por programar. Llegan cuando Gestión Humana pulsa «Enviar a Tesorería».</p>
+                        <?php else: ?>
+                            <div class="cuota-picker-row cuota-picker-cab">
+                                <input type="checkbox" class="picker-todas" data-picker="nominas" title="Seleccionar todas las que coinciden con el filtro" aria-label="Seleccionar todas las nóminas que coinciden con el filtro">
+                                <span>Nómina</span>
+                                <span class="der">Valor</span>
+                            </div>
+                            <?php foreach ($nominas_por_programar as $nm): ?>
+                            <label class="cuota-picker-row" data-buscar="<?= htmlspecialchars($nm['nom_cxp_nomina'] . ' ' . periodo_nomina_txt($nm)) ?>"<?= (int)$nm['num_envio'] > 1 ? ' data-reenvio="1"' : '' ?>>
+                                <input type="checkbox" class="nomina-checkbox"
+                                       value="<?= (int)$nm['id_cxp_nomina'] ?>"
+                                       data-valor="<?= htmlspecialchars($nm['val_total']) ?>">
+                                <div class="cuota-picker-info">
+                                    <span class="cuota-picker-prov"><?= htmlspecialchars($nm['nom_cxp_nomina']) ?> — <?= htmlspecialchars(periodo_nomina_txt($nm)) ?></span>
+                                    <span class="cuota-picker-sub">
+                                        <span class="cuota-picker-fecha"><?= (int)$nm['cant_empleados'] ?> empleado<?= (int)$nm['cant_empleados'] === 1 ? '' : 's' ?> · recibida el <?= htmlspecialchars(date('d/m/Y', strtotime($nm['fec_envio']))) ?></span>
+                                        <?php if ((int)$nm['num_envio'] > 1): ?><span class="tag-reintento" title="Reenvío de Gestión Humana (empleados rechazados por el banco o nómina devuelta)">Reenvío <?= (int)$nm['num_envio'] ?></span><?php endif; ?>
+                                    </span>
+                                </div>
+                                <span class="cuota-picker-valor">$<?= number_format((float)$nm['val_total'], 0, ',', '.') ?></span>
+                            </label>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </div>
                 </div>
             </form>
         </div>
         <div class="modal-footer">
-            <button type="button" class="btn btn-secondary btn-cancel-new-modal">Cancelar</button>
-            <button type="button" id="new-btn-save" class="btn btn-primary"><i class="fas fa-save"></i> Guardar</button>
+            <!-- (01-dic) Paginador de la pestaña abierta (cuotas o nóminas) -->
+            <div class="cxpn-emp-pag-slot" id="picker-pag-slot"></div>
+            <div class="picker-footer-btns">
+                <button type="button" class="btn btn-secondary btn-cancel-new-modal">Cancelar</button>
+                <button type="button" id="new-btn-save" class="btn btn-primary"><i class="fas fa-save"></i> Guardar</button>
+            </div>
         </div>
     </div>
 </div>
@@ -575,7 +805,7 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
                 <input type="hidden" name="hid_edit_fec_original" id="edit-fec-original" value="">
                 <div class="form-field">
                     <label class="form-label">Nombre del Cronograma <span class="required">*</span></label>
-                    <input type="text" id="edit-nom-crono" name="txt_edit_nom_cronograma" class="form-input" minlength="3" maxlength="30">
+                    <input type="text" id="edit-nom-crono" name="txt_edit_nom_cronograma" class="form-input" minlength="3" maxlength="30" data-texto="nombre" data-error="err-edit-nombre">
                     <span class="field-error" id="err-edit-nombre"></span>
                 </div>
                 <div class="form-field">
@@ -596,7 +826,10 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
     </div>
 </div>
 
-<!-- MODAL: DETALLE DE CRONOGRAMA -->
+<!-- MODAL: DETALLE DE CRONOGRAMA
+     (01-dic) Tamaño fijo (960px, como los detalles de Cuentas por pagar): aviso,
+     datos, pestañas Cuotas / Nóminas y lista de 4 filas por página con el
+     paginador en el pie. Lo llena cronopagos.js (openDetailModal). -->
 <div id="modal-detail" class="modal-overlay hidden">
     <div class="modal-box">
         <div class="modal-header">
@@ -605,12 +838,35 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
         </div>
         <div class="modal-body">
             <div id="detail-content"></div>
-            <h4 class="detail-subheading"><i class="fas fa-list"></i> Cuotas Incluidas</h4>
-            <div id="detalle-cuotas-list">
+
+            <div class="cd-tabs" role="tablist">
+                <button type="button" class="cd-tab activa" role="tab" data-cd-tab="cuotas" aria-selected="true">
+                    <i class="fas fa-file-invoice-dollar"></i> Cuotas <span class="cd-tab-cnt" id="cd-cnt-cuotas">0</span>
+                </button>
+                <button type="button" class="cd-tab" role="tab" data-cd-tab="nominas" aria-selected="false">
+                    <i class="fas fa-users"></i> Nóminas <span class="cd-tab-cnt" id="cd-cnt-nominas">0</span>
+                </button>
+            </div>
+
+            <!-- Barra de la pestaña: resumen de estados o «Agregar una nómina» (alto fijo) -->
+            <div class="cd-barra">
+                <div class="cd-resumen" id="cd-resumen"></div>
+                <!-- (cxp-nomina 30-nov) Agregar una nómina por pagar (solo cronograma pendiente) -->
+                <form id="agregar-nomina-form" class="crono-agregar-nomina" novalidate hidden>
+                    <input type="hidden" name="btn_agregar_nomina" value="1">
+                    <input type="hidden" name="hid_nom_id_cronograma" id="agregar-nomina-crono" value="">
+                    <label class="form-label" for="agregar-nomina-sel">Agregar nómina</label>
+                    <select id="agregar-nomina-sel" name="sel_id_cxp_nomina" class="form-input"></select>
+                    <button type="button" class="btn btn-primary" id="agregar-nomina-btn"><i class="fas fa-plus"></i> Agregar</button>
+                </form>
+            </div>
+
+            <div id="detalle-cuotas-list" class="cd-lista">
                 <div class="empty-state"><i class="fas fa-spinner fa-spin"></i><p>Cargando...</p></div>
             </div>
         </div>
         <div class="modal-footer">
+            <div class="cxpn-emp-pag-slot" id="cd-pag-slot"></div>
             <button type="button" class="btn btn-secondary" id="close-detail-btn">Cerrar</button>
         </div>
     </div>
@@ -635,7 +891,18 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
         <div class="confirm-icon confirm-icon-danger"><i class="fas fa-exclamation-triangle"></i></div>
         <h4>Cuotas que vencen antes del pago</h4>
         <p id="confirm-vencidas-body"></p>
-        <ul id="confirm-vencidas-list" class="confirm-vencidas-list"></ul>
+        <!-- (01-dic) Lista de alto fijo (4 por página) con la fila de total al final,
+             dentro del mismo recuadro, y el paginador debajo -->
+        <div class="cv-tabla">
+            <ul id="confirm-vencidas-list" class="confirm-vencidas-list"></ul>
+            <div class="cv-total">
+                <span id="confirm-vencidas-total-txt">Total</span>
+                <strong id="confirm-vencidas-total"></strong>
+            </div>
+        </div>
+        <div class="confirm-vencidas-pie">
+            <div class="cxpn-emp-pag-slot" id="confirm-vencidas-pag"></div>
+        </div>
         <p class="confirm-vencidas-pregunta">¿Desea guardar el cronograma de todas formas?</p>
         <div class="modal-footer">
             <button type="button" class="btn btn-secondary" id="confirm-vencidas-cancel-btn">Revisar cuotas</button>

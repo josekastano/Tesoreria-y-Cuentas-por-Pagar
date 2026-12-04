@@ -1,13 +1,24 @@
+DROP TABLE IF EXISTS tab_inconsistencias_respuesta;
+DROP TABLE IF EXISTS tab_descargas_archivo_plano;
+
 DROP TABLE IF EXISTS tab_pagos_inversion;
 DROP TABLE IF EXISTS tab_pagos_nomina;
 DROP TABLE IF EXISTS tab_pagos_cxp;
+
 DROP TABLE IF EXISTS tab_codigos_respuesta_banco;
+
 DROP TABLE IF EXISTS tab_det_archivo_inversion;
 DROP TABLE IF EXISTS tab_det_archivo_nomina;
 DROP TABLE IF EXISTS tab_det_archivo_plano;
+
 DROP TABLE IF EXISTS tab_enc_archivo_plano;
+
+DROP TABLE IF EXISTS tab_det_cronopagos_nomina;
 DROP TABLE IF EXISTS tab_det_cronopagos;
 DROP TABLE IF EXISTS tab_enc_cronopagos;
+DROP TABLE IF EXISTS tab_det_cxp_nomina;
+DROP TABLE IF EXISTS tab_enc_cxp_nomina;
+
 DROP TABLE IF EXISTS tab_cuotasxfactura;
 DROP TABLE IF EXISTS tab_cuentasxpagar;
 DROP TABLE IF EXISTS tab_bancoxprov;
@@ -122,7 +133,7 @@ CREATE TABLE tab_cuentasxpagar
 (
     id_factura          DECIMAL(8,0)        NOT NULL CHECK((id_factura) >= 1 AND (id_factura) <= 99999999),                                     -- Identificador de la factura
     id_proveedor        VARCHAR(10)         NOT NULL CHECK(id_proveedor ~ '^[1-9][0-9]{7,9}$') DEFAULT '2222222222',                            -- Identificador (NIT) del proveedor
-    id_ordencompra      DECIMAL(6,0)            NULL CHECK (id_ordencompra IS NULL OR id_ordencompra > 0),                                                                 -- Identificador de la orden de compra
+    id_ordencompra      DECIMAL(6,0)        NOT NULL CHECK (id_ordencompra > 0),                                                                -- Orden de compra de la que viene la factura (obligatoria desde 04-dic-2026)
     fec_emision         DATE                NOT NULL DEFAULT CURRENT_DATE,                                                                      -- Fecha de emisión de la factura
     fec_vencimiento     DATE                NOT NULL CHECK (fec_vencimiento > fec_emision),                                                     -- FECHA DE PAGO FACTURA (FECHA EMISIÓN + DIAS DE PAGO)
     val_factura         DECIMAL(10,0)       NOT NULL CHECK((val_factura) >= 0 AND (val_factura) <= 9999999999),                                 -- Monto total de la factura
@@ -136,6 +147,9 @@ CREATE TABLE tab_cuentasxpagar
 );
 -- Consultas tipo: "facturas pendientes de un proveedor"
 CREATE INDEX idx_facturas_proveedor         ON tab_cuentasxpagar(id_proveedor);
+
+-- Consultas tipo: "cuánto se ha facturado contra esta orden de compra"
+CREATE INDEX idx_facturas_ordencompra      ON tab_cuentasxpagar(id_ordencompra);
 
 -- Consultas tipo: "facturas vencidas hoy"
 CREATE INDEX idx_facturas_vencimiento       ON tab_cuentasxpagar(fec_vencimiento);
@@ -164,10 +178,87 @@ CREATE INDEX idx_cuotas_pagada ON tab_cuotasxfactura(ind_pagada);
 -- Consultas tipo: "cuotas que vencen esta semana"
 CREATE INDEX idx_cuotas_vencimiento ON tab_cuotasxfactura(fec_vencimiento);
 
+--------------------------------------------------------------------------------------------------------------------------------------
+-- INTEGRACIÓN CON NÓMINA (modules/gehnom → Liquidar Nómina → "Enviar a Tesorería")
+-- Requiere las columnas estado_pago, fec_pago e id_archivo_plano en tab_nomina
+--
+-- (cxp-nomina 30-nov) FLUJO NUEVO
+--   1. Gestión Humana pulsa "Enviar a Tesorería" (fun_enviar_nomina_tesoreria):
+--      se crea una CUENTA POR PAGAR DE NÓMINA (tablas 8 y 9), ya no un
+--      archivo plano.
+--   2. Tesorería la revisa en Cuentas por pagar → Nómina. Si algo está mal la
+--      devuelve a Gestión Humana con un motivo (fun_devolver_cxp_nomina).
+--   3. Tesorería la incluye en un cronograma de pagos (tabla 12).
+--   4. Desde el cronograma se genera el archivo plano de esa nómina
+--      (fun_crear_archivo_nomina): sus líneas van en tab_det_archivo_nomina
+--      (tabla 15), igual que antes, y la respuesta del banco en tab_pagos_nomina.
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 8: ENCABEZADO DE LA CUENTA POR PAGAR DE NÓMINA
+--------------------------------------------------------------------------------------------------------------------------------------
+-- Un registro por cada envío de Gestión Humana. Un periodo puede tener varios:
+-- el primero (num_envio = 1) y los reenvíos de empleados que el banco rechazó o
+-- de una cuenta por pagar que Tesorería devolvió.
+-- El estado NO se guarda: lo calcula fun_estado_cxp_nomina a partir del
+-- cronograma, el archivo plano y la respuesta del banco. Solo la devolución
+-- se guarda aquí (con quién, cuándo y por qué).
+CREATE TABLE tab_enc_cxp_nomina
+(
+    id_cxp_nomina           DECIMAL(10,0)   NOT NULL CHECK(id_cxp_nomina > 0 AND id_cxp_nomina <= 9999999999),          -- Identificador de la cuenta por pagar de nómina
+    nom_cxp_nomina          VARCHAR(30)     NOT NULL CHECK(LENGTH(nom_cxp_nomina) >= 3),                                -- NOMINA_2026_11_P2 (y _R2, _R3... en los reenvíos)
+    ano_nomina              DECIMAL(4,0)    NOT NULL,                                                                   -- Periodo de nómina
+    mes_nomina              DECIMAL(2,0)    NOT NULL CHECK(mes_nomina BETWEEN 1 AND 12),
+    val_periodo             DECIMAL(1,0)    NOT NULL CHECK(val_periodo IN (1, 2)),                                      -- 1 = primera quincena, 2 = segunda
+    num_envio               DECIMAL(2,0)    NOT NULL DEFAULT 1 CHECK(num_envio >= 1),                                   -- 1 = primer envío del periodo, 2, 3... = reenvíos
+    cant_empleados          DECIMAL(5,0)    NOT NULL CHECK(cant_empleados > 0),                                         -- "Foto" del envío: empleados
+    val_total               DECIMAL(10,0)   NOT NULL CHECK(val_total > 0 AND val_total <= 9999999999),                  -- "Foto" del envío: suma de los netos
+    fec_envio               TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,                             -- Cuándo la envió Gestión Humana
+    id_usuario_envio        VARCHAR,                                                                                    -- Quién la envió (fun_usuario_erp)
+    ind_devuelta            BOOLEAN         NOT NULL DEFAULT FALSE,                                                     -- TRUE: Tesorería la devolvió a Gestión Humana
+    fec_devolucion          TIMESTAMP WITHOUT TIME ZONE,                                                                -- Cuándo se devolvió
+    id_usuario_devolucion   VARCHAR,                                                                                    -- Quién la devolvió
+    obs_devolucion          VARCHAR(200),                                                                               -- Motivo de la devolución
+
+    PRIMARY KEY (id_cxp_nomina),
+    CONSTRAINT chk_cxp_nomina_devolucion CHECK (ind_devuelta = FALSE OR (fec_devolucion IS NOT NULL AND obs_devolucion IS NOT NULL))
+);
+-- Consultas tipo: "¿qué envíos tiene esta quincena?"
+CREATE INDEX idx_cxp_nomina_periodo ON tab_enc_cxp_nomina(ano_nomina, mes_nomina, val_periodo);
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 9: DETALLE DE LA CUENTA POR PAGAR DE NÓMINA (un empleado por línea)
+--------------------------------------------------------------------------------------------------------------------------------------
+-- Guarda una COPIA de los datos bancarios del día del envío (igual que
+-- tab_det_archivo_nomina): el archivo plano se arma con esta copia, así lo que
+-- se paga es exactamente lo que envió Gestión Humana.
+-- Si Tesorería devuelve la cuenta por pagar, sus líneas se borran (el
+-- encabezado queda con la foto, el motivo y la auditoría): así Gestión Humana
+-- puede volver a liquidar el periodo.
+CREATE TABLE tab_det_cxp_nomina
+(
+    id_cxp_nomina       DECIMAL(10,0)   NOT NULL,
+    ano_nomina          DECIMAL(4,0)    NOT NULL,
+    mes_nomina          DECIMAL(2,0)    NOT NULL CHECK(mes_nomina BETWEEN 1 AND 12),
+    val_periodo         DECIMAL(1,0)    NOT NULL CHECK(val_periodo IN (1, 2)),
+    id_empleado         VARCHAR(10)     NOT NULL,
+    id_tipo             VARCHAR(5)      NOT NULL CHECK(id_tipo ~ '^[A-Z]{2,5}$'),                       -- Tipo de documento del empleado
+    nom_empleado        VARCHAR(100)    NOT NULL CHECK(LENGTH(nom_empleado) >= 3),                      -- Nombres + apellidos
+    id_banco            VARCHAR         NOT NULL,                                                       -- Banco de destino
+    ind_tipocuenta      BOOLEAN         NOT NULL DEFAULT FALSE,                                         -- TRUE = Corriente / FALSE = Ahorros
+    num_cuenta          VARCHAR(20)     NOT NULL CHECK(num_cuenta ~ '^[0-9]{6,20}$'),                   -- Cuenta de destino
+    val_a_pagar         NUMERIC(10,0)   NOT NULL CHECK(val_a_pagar > 0),                                -- val_neto de tab_nomina
+
+    PRIMARY KEY (id_cxp_nomina, id_empleado),
+    FOREIGN KEY (id_cxp_nomina)                                     REFERENCES tab_enc_cxp_nomina(id_cxp_nomina),
+    FOREIGN KEY (ano_nomina, mes_nomina, val_periodo, id_empleado)  REFERENCES tab_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado),
+    FOREIGN KEY (id_banco)                                          REFERENCES tab_bancos(id_banco)
+);
+-- Consultas tipo: "¿en qué cuentas por pagar ha ido este empleado en esta quincena?"
+CREATE INDEX idx_detcxpnom_empleado ON tab_det_cxp_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado);
+
 ------------------------------------------------
 -- TABLA DE ENCABEZADO DE CRONOGRAMA DE PAGOS --
 ------------------------------------------------
--- TABLA 8: Tabla de encabezado cronograma de pagos
+-- TABLA 10: Tabla de encabezado cronograma de pagos
 CREATE TABLE tab_enc_cronopagos
 (
     id_cronograma       DECIMAL(10,0) 		NOT NULL CHECK((id_cronograma) >= 0 AND (id_cronograma) <= 9999999999),             -- Identificador del cronograma
@@ -188,7 +279,7 @@ CREATE INDEX idx_crono_estado   ON tab_enc_cronopagos(ind_estado);
 ---------------------------------------------
 -- TABLA DE DETALLE DE CRONOGRAMA DE PAGOS --
 ---------------------------------------------
--- TABLA 9: Tabla de detalle de cronograma de pagos
+-- TABLA 11: Tabla de detalle de cronograma de pagos
 CREATE TABLE tab_det_cronopagos
 (
     id_cronograma       DECIMAL(10,0) 		NOT NULL CHECK((id_cronograma) >= 0 AND (id_cronograma) <= 9999999999),             						   -- Identificador del cronograma
@@ -206,10 +297,32 @@ CREATE TABLE tab_det_cronopagos
 -- Consultas tipo: "¿en qué cronogramas ha estado esta cuota?"
 CREATE INDEX idx_det_cronopagos_cuota ON tab_det_cronopagos(id_factura, id_cuota);
 
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 12: NÓMINAS PROGRAMADAS EN UN CRONOGRAMA DE PAGOS
+--------------------------------------------------------------------------------------------------------------------------------------
+-- Una cuenta por pagar de nómina entra completa a un cronograma (no por
+-- empleado) y a uno solo (UNIQUE). Los empleados que el banco rechace no se
+-- reprograman: Gestión Humana corrige la cuenta y los reenvía, y eso crea una
+-- cuenta por pagar nueva (_R2) que va en otro cronograma.
+-- total_a_pagar del cronograma suma tab_det_cronopagos + esta tabla
+-- (trg_calcular_total_cronograma).
+CREATE TABLE tab_det_cronopagos_nomina
+(
+    id_cronograma       DECIMAL(10,0)   NOT NULL CHECK(id_cronograma >= 0 AND id_cronograma <= 9999999999),
+    id_cxp_nomina       DECIMAL(10,0)   NOT NULL,
+    val_a_pagar         DECIMAL(10,0)   NOT NULL CHECK(val_a_pagar > 0 AND val_a_pagar <= 9999999999),          -- val_total de la cuenta por pagar
+
+    PRIMARY KEY (id_cronograma, id_cxp_nomina),
+    FOREIGN KEY (id_cronograma)  REFERENCES tab_enc_cronopagos(id_cronograma),
+    FOREIGN KEY (id_cxp_nomina)  REFERENCES tab_enc_cxp_nomina(id_cxp_nomina),
+
+    CONSTRAINT uq_cxp_nomina_programada UNIQUE (id_cxp_nomina)
+);
+
 ------------------------------------------
 -- TABLA DE ENCABEZADO DE ARCHIVO PLANO --
 ------------------------------------------
--- TABLA 10: Tabla de encabezado de archivo plano
+-- TABLA 13: Tabla de encabezado de archivo plano
 CREATE TABLE tab_enc_archivo_plano 
 (
     id_archivo_plano      DECIMAL(10,0) NOT NULL CHECK((id_archivo_plano) >= 0 AND (id_archivo_plano) <= 9999999999),                       -- Identificador del archivo plano
@@ -222,6 +335,8 @@ CREATE TABLE tab_enc_archivo_plano
     fecha_aplicacion      DATE          NOT NULL DEFAULT CURRENT_DATE,
     fec_generacion        DATE,                                                                                                             -- Fecha de generación del archivo(NULL Si no se ha creado)
     ind_generado          BOOLEAN       NOT NULL DEFAULT FALSE,                                                                             -- Indicador de generado del archivo
+    cant_lineas_gen       DECIMAL(5,0),                                                                                                     -- "Foto": cantidad de pagos en la primera descarga (NULL si no se ha descargado)
+    val_total_gen         DECIMAL(14,0),                                                                                                    -- "Foto": suma de los pagos en la primera descarga (se compara con el portal del banco)
 
     PRIMARY KEY(id_archivo_plano),
     FOREIGN KEY(id_empresa,cta_empresa)     REFERENCES tab_ctas_empresa(id_empresa,cta_empresa),
@@ -233,7 +348,7 @@ CREATE INDEX idx_archplano_generado ON tab_enc_archivo_plano(ind_generado);
 ------------------------------------
 -- TABLA DE DETALLE ARCHIVO PLANO --
 ------------------------------------
--- TABLA 11: Tabla de detalle de archivo plano
+-- TABLA 14: Tabla de detalle de archivo plano
 CREATE TABLE tab_det_archivo_plano 
 (
     id_archivo_plano            DECIMAL(10,0)  NOT NULL CHECK((id_archivo_plano) >= 0 AND (id_archivo_plano) <= 9999999999),    -- Identificador del archivo plano
@@ -264,14 +379,15 @@ CREATE TABLE tab_det_archivo_plano
 CREATE INDEX idx_detarch_cuota ON tab_det_archivo_plano(id_factura, id_cuota);
 
 --------------------------------------------------------------------------------------------------------------------------------------
--- INTEGRACIÓN CON NÓMINA (modules/gehnom → Liquidar Nómina → "Enviar a Tesorería")
--- Requiere las columnas estado_pago, fec_pago e id_archivo_plano en tab_nomina
---------------------------------------------------------------------------------------------------------------------------------------
--- TABLA 12: DETALLE DEL ARCHIVO PLANO DE NÓMINA
+-- TABLA 15: DETALLE DEL ARCHIVO PLANO DE NÓMINA
 --------------------------------------------------------------------------------------------------------------------------------------
 -- Una línea por empleado. Igual que tab_det_archivo_plano, guarda una COPIA
--- de los datos bancarios del día del envío: si después cambian en
--- tab_empleados, el archivo sigue reflejando lo que se mandó al banco.
+-- de los datos bancarios (sale de tab_det_cxp_nomina, la copia del día del
+-- envío): si después cambian en tab_empleados, el archivo sigue reflejando lo
+-- que se mandó al banco.
+-- (cxp-nomina 30-nov) id_cronograma e id_cxp_nomina: de qué cronograma y de
+-- qué cuenta por pagar sale cada línea. Solo quedan en NULL en los archivos
+-- que Nómina enviaba directo antes de este cambio.
 CREATE TABLE tab_det_archivo_nomina
 (
     id_archivo_plano    DECIMAL(10,0)   NOT NULL CHECK(id_archivo_plano >= 0 AND id_archivo_plano <= 9999999999),
@@ -286,14 +402,21 @@ CREATE TABLE tab_det_archivo_nomina
     num_cuenta          VARCHAR(20)     NOT NULL CHECK(num_cuenta ~ '^[0-9]{6,20}$'),                   -- Cuenta de destino
     val_a_pagar         NUMERIC(10,0)   NOT NULL CHECK(val_a_pagar > 0),                                -- val_neto de tab_nomina
     concepto            VARCHAR(80),
+    id_cronograma       DECIMAL(10,0),                                                                  -- (cxp-nomina 30-nov) Cronograma del que sale
+    id_cxp_nomina       DECIMAL(10,0),                                                                  -- (cxp-nomina 30-nov) Cuenta por pagar de nómina
 
     PRIMARY KEY (id_archivo_plano, ano_nomina, mes_nomina, val_periodo, id_empleado),
     FOREIGN KEY (id_archivo_plano)                                  REFERENCES tab_enc_archivo_plano(id_archivo_plano),
     FOREIGN KEY (ano_nomina, mes_nomina, val_periodo, id_empleado)  REFERENCES tab_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado),
-    FOREIGN KEY (id_banco)                                          REFERENCES tab_bancos(id_banco)
+    FOREIGN KEY (id_banco)                                          REFERENCES tab_bancos(id_banco),
+    FOREIGN KEY (id_cronograma, id_cxp_nomina)                      REFERENCES tab_det_cronopagos_nomina(id_cronograma, id_cxp_nomina),
+    FOREIGN KEY (id_cxp_nomina, id_empleado)                        REFERENCES tab_det_cxp_nomina(id_cxp_nomina, id_empleado),
+    CONSTRAINT chk_detnom_origen CHECK ((id_cronograma IS NULL) = (id_cxp_nomina IS NULL))
 );
 -- Consultas tipo: "¿en qué archivos ha ido este empleado en esta quincena?"
 CREATE INDEX idx_detnom_empleado ON tab_det_archivo_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado);
+-- Consultas tipo: "¿en qué archivo está esta cuenta por pagar de nómina?"
+CREATE INDEX idx_detnom_cxp ON tab_det_archivo_nomina(id_cxp_nomina);
 
 --------------------------------------------------------------------------------------------------------------------------------------
 -- INTEGRACIÓN CON EL ÁREA FINANCIERA (pago de inversiones)
@@ -304,7 +427,7 @@ CREATE INDEX idx_detnom_empleado ON tab_det_archivo_nomina(ano_nomina, mes_nomin
 -- e id_archivo_plano) y los datos bancarios en tab_inversores: este script se
 -- corre DESPUÉS del de Financiero.
 --------------------------------------------------------------------------------------------------------------------------------------
--- TABLA 13: DETALLE DEL ARCHIVO PLANO DE INVERSIONES
+-- TABLA 16: DETALLE DEL ARCHIVO PLANO DE INVERSIONES
 --------------------------------------------------------------------------------------------------------------------------------------
 -- Una línea por cuota. Igual que tab_det_archivo_nomina, guarda una COPIA de
 -- los datos bancarios del día del envío: si después cambian en
@@ -334,7 +457,7 @@ CREATE INDEX idx_detinv_cuota ON tab_det_archivo_inversion(id_proyecto, id_inver
 -------------------------------------
 -- TABLA DE MOTIVOS DE RECHAZO     --
 -------------------------------------
--- TABLA 14: Catálogo de respuestas de bancos. Lo usa tab_pagos
+-- TABLA 17: Catálogo de respuestas de bancos. Lo usa tab_pagos
 -- ind_borrado permite dar de baja un motivo sin romper los registros históricos.
 CREATE TABLE tab_codigos_respuesta_banco
 (
@@ -350,7 +473,7 @@ CREATE TABLE tab_codigos_respuesta_banco
 -----------------------
 -- TABLA DE PAGOS    --
 -----------------------
--- TABLA 15: registra cada intento de pago de una CUOTA DE FACTURA (aprobado o
+-- TABLA 18: registra cada intento de pago de una CUOTA DE FACTURA (aprobado o
 -- rechazado). 
 -- Nunca se borra un intento rechazado.
 -- Alcance: aquí van únicamente los pagos de cuotas. Caja menor y sus
@@ -381,9 +504,8 @@ CREATE TABLE tab_pagos_cxp
 -- que haga falta, pero aprobarse una sola vez.
 CREATE UNIQUE INDEX uq_pago_aprobado_cuota ON tab_pagos_cxp(id_factura, id_cuota) WHERE estado_pago = 2;
 
-
 --------------------------------------------------------------------------------------------------------------------------------------
--- TABLA 16: PAGOS DE NÓMINA (respuesta del banco por empleado)
+-- TABLA 19: PAGOS DE NÓMINA (respuesta del banco por empleado)
 --------------------------------------------------------------------------------------------------------------------------------------
 -- Mismo modelo que tab_pagos_cxp: cada intento queda registrado (aprobado o
 -- rechazado) y nunca se borra un rechazo.
@@ -411,9 +533,8 @@ CREATE TABLE tab_pagos_nomina
 CREATE UNIQUE INDEX uq_pago_nomina_aprobado
     ON tab_pagos_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado) WHERE estado_pago = 2;
 
-
 --------------------------------------------------------------------------------------------------------------------------------------
--- TABLA 17: PAGOS DE INVERSIONES (respuesta del banco por cuota)
+-- TABLA 20: PAGOS DE INVERSIONES (respuesta del banco por cuota)
 --------------------------------------------------------------------------------------------------------------------------------------
 -- Mismo modelo que tab_pagos_cxp y tab_pagos_nomina: cada intento queda
 -- registrado (aprobado o rechazado) y nunca se borra un rechazo.
@@ -440,9 +561,63 @@ CREATE TABLE tab_pagos_inversion
 CREATE UNIQUE INDEX uq_pago_inversion_aprobado
     ON tab_pagos_inversion(id_proyecto, id_inversor, id_cuota) WHERE estado_pago = 2;
 
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 21: BITÁCORA DE DESCARGAS DEL ARCHIVO PLANO
+--------------------------------------------------------------------------------------------------------------------------------------
+-- Cada descarga queda registrada (la primera y las siguientes) con usuario,
+-- IP, fecha y hora. La llena fun_registrar_descarga_archivo; no se puede
+-- modificar ni borrar (trg_descargas_solo_insert en triggers_tescxp.sql).
+CREATE TABLE tab_descargas_archivo_plano
+(
+    id_descarga         BIGSERIAL       NOT NULL,                                                       -- Identificador de la descarga
+    id_archivo_plano    DECIMAL(10,0)   NOT NULL,                                                       -- Archivo descargado
+    num_descarga        DECIMAL(5,0)    NOT NULL CHECK(num_descarga >= 1),                              -- 1 = primera descarga, 2 = segunda...
+    id_usuario          VARCHAR,                                                                        -- Usuario del ERP que lo descargó
+    ip_conexion         VARCHAR(45),                                                                    -- IP desde donde se descargó
+    fec_descarga        TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,                 -- Fecha y hora de la descarga
+    cant_lineas         DECIMAL(5,0)    NOT NULL,                                                       -- Cantidad de pagos en ESTA descarga
+    val_total           DECIMAL(14,0)   NOT NULL,                                                       -- Suma de los pagos en ESTA descarga
+    ind_coincide        BOOLEAN         NOT NULL DEFAULT TRUE,                                          -- FALSE si no coincide con la "foto" de la primera descarga
+
+    PRIMARY KEY (id_descarga),
+    FOREIGN KEY (id_archivo_plano) REFERENCES tab_enc_archivo_plano(id_archivo_plano)
+);
+CREATE INDEX idx_descargas_archivo ON tab_descargas_archivo_plano(id_archivo_plano, fec_descarga);
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 22: INCONSISTENCIAS EN LA RESPUESTA DEL BANCO
+--------------------------------------------------------------------------------------------------------------------------------------
+-- Una fila por línea de la respuesta del banco cuya cuenta, valor o documento
+-- no coincide con lo registrado en el ERP (o por archivo, si el total que
+-- respondió el banco supera la "foto"). Esa línea NO se da por pagada: es la
+-- "alerta roja" de Historial de pagos. No se puede modificar ni borrar.
+CREATE TABLE tab_inconsistencias_respuesta
+(
+    id_inconsistencia   BIGSERIAL       NOT NULL,                                                       -- Identificador de la inconsistencia
+    id_archivo_plano    DECIMAL(10,0)   NOT NULL,                                                       -- Archivo al que pertenece la línea
+    num_linea           DECIMAL(5,0)    NOT NULL,                                                       -- Consecutivo de la línea (0 = todo el archivo)
+    nom_beneficiario    VARCHAR(80),                                                                    -- Proveedor, empleado o inversor de esa línea
+    nom_campo           VARCHAR(20)     NOT NULL CHECK(nom_campo IN ('CUENTA', 'VALOR', 'DOCUMENTO', 'TOTAL')),  -- Dato que no coincide
+    val_banco           VARCHAR(40),                                                                    -- Lo que dice la respuesta del banco
+    val_erp             VARCHAR(40),                                                                    -- Lo que tenía registrado el ERP
+    estado_respuesta    VARCHAR(10),                                                                    -- APROBADO / RECHAZADO según el banco
+    id_usuario          VARCHAR,                                                                        -- Usuario que importó la respuesta (lo pone la BD)
+    fec_registro        TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,                 -- Fecha y hora de la importación
+
+    PRIMARY KEY (id_inconsistencia),
+    FOREIGN KEY (id_archivo_plano) REFERENCES tab_enc_archivo_plano(id_archivo_plano)
+);
+CREATE INDEX idx_inconsistencias_archivo ON tab_inconsistencias_respuesta(id_archivo_plano);
+
 -----------------------------------------------------------------
 -- CREACIÓN DE TRIGGERS PARA AUDITORIAS TABLAS TESORERÍA Y CXP --
 -----------------------------------------------------------------
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_inconsistencias_respuesta
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_descargas_archivo_plano
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
 CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_pagos_inversion
 FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
 
@@ -467,10 +642,19 @@ FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
 CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_enc_archivo_plano
 FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
 
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_det_cronopagos_nomina
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
 CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_det_cronopagos
 FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
 
 CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_enc_cronopagos
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_det_cxp_nomina
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_enc_cxp_nomina
 FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
 
 CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_cuotasxfactura

@@ -214,7 +214,7 @@ function filaPago(p) {
     const comunesIni = `<td class="tcx-num"><span class="tcx-fuerte">#${esc(p.id_pago)}</span></td>`;
     const archivo = `<td class="tcx-num">Archivo #${esc(p.id_archivo_plano)}</td>`;
     const fecha = `<td class="tcx-num">${esc(formatFecha(fechaPago(p)))}</td>`;
-    const valor = `<td class="text-right tcx-num">${formatMoney(p.val_pago)}</td>`;
+    const valor = `<td class="text-center tcx-num">${formatMoney(p.val_pago)}</td>`;
     const badge = `<td><span class="badge ${CLASE_ESTADO[estado] || 'mute'}">${esc(capEstado(estado))}</span></td>`;
     let medio;
     if (seccion === 'nomina') {
@@ -264,25 +264,56 @@ function renderPagos() {
 }
 
 // ============================================================
+// 2.9 (01-dic) PAGINADOR DE LAS VENTANAS
+// El mismo de Cuentas por pagar, Cronograma y Archivo plano (estilos en
+// tcx_modales.css): con más de 7 páginas siempre muestra 7 espacios y el
+// texto reserva el ancho de su versión más larga: las flechas no se mueven.
+// ============================================================
+function paginasVisiblesModal(actual, total) {
+    if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+    if (actual <= 4)         return [1, 2, 3, 4, 5, '…', total];
+    if (actual >= total - 3) return [1, '…', total - 4, total - 3, total - 2, total - 1, total];
+    return [1, '…', actual - 1, actual, actual + 1, '…', total];
+}
+
+function htmlPaginadorModal({ actual, paginas, ini, cantidad, total, nombre, attr, aria }) {
+    if (paginas <= 1) return '';
+    const texto  = `${ini + 1}–${ini + cantidad} de ${total} ${nombre}`;
+    const medida = `${total}–${total} de ${total} ${nombre}`;
+    return `
+        <nav class="cxpn-emp-pag" aria-label="${aria}">
+            <span class="cxpn-emp-pag-info"><span class="pag-medida" aria-hidden="true">${medida}</span><span>${texto}</span></span>
+            <div class="cxpn-emp-pag-btns">
+                <button type="button" class="cxpn-emp-pag-btn" ${attr}="${actual - 1}" ${actual === 1 ? 'disabled' : ''} aria-label="Página anterior"><i class="fas fa-chevron-left"></i></button>
+                ${paginasVisiblesModal(actual, paginas).map(p => p === '…'
+                    ? '<span class="cxpn-emp-pag-sep" aria-hidden="true">…</span>'
+                    : `<button type="button" class="cxpn-emp-pag-btn${p === actual ? ' activa' : ''}" ${attr}="${p}" ${p === actual ? 'aria-current="page"' : ''}>${p}</button>`
+                ).join('')}
+                <button type="button" class="cxpn-emp-pag-btn" ${attr}="${actual + 1}" ${actual === paginas ? 'disabled' : ''} aria-label="Página siguiente"><i class="fas fa-chevron-right"></i></button>
+            </div>
+        </nav>`;
+}
+
+// Página actual de una lista (corrige la página si quedó fuera de rango)
+function paginar(lista, pagina, porPagina) {
+    const paginas = Math.max(1, Math.ceil(lista.length / porPagina));
+    const actual  = Math.min(Math.max(1, pagina), paginas);
+    const ini     = (actual - 1) * porPagina;
+    return { actual, paginas, ini, items: lista.slice(ini, ini + porPagina) };
+}
+
+// ============================================================
 // 3. MODAL: DETALLE DEL PAGO
 // ============================================================
+// (01-dic) Franja con el estado (y el motivo si se rechazó), el beneficiario con
+// el valor y los datos en tarjetas (2 × 3). Mide siempre lo mismo: los textos
+// largos se cortan con «…» y se leen completos al pasar el mouse.
 function openDetailModal(pago) {
     // estado_pago es numérico (1, 2, 3); nom_estado_pago trae el nombre
     const estado = String(pago.nom_estado_pago || '');
     const titulos = { NOMINA: 'Pago de nómina', INVERSION: 'Pago de inversión' };
     setText('detail-title', `${titulos[pago.tipo_pago] || 'Pago'} #${pago.id_pago}`);
     setText('detail-subtitle', `${capEstado(estado)} — ${formatFecha(pago.fec_pago)}`);
-
-    const rechazado = estado === 'RECHAZADO';
-
-    const bloqueMotivo = rechazado ? `
-        <div class="motivo-rechazo">
-            <i class="fas fa-circle-exclamation"></i>
-            <div class="motivo-rechazo-texto">
-                <span class="motivo-rechazo-label">Motivo del rechazo</span>
-                <span class="motivo-rechazo-valor">${esc(pago.des_motivo) || 'Sin motivo registrado'}${pago.id_codigo ? ' (' + esc(pago.id_codigo) + ')' : ''}</span>
-            </div>
-        </div>` : '';
 
     // Nómina: el beneficiario es un empleado; inversiones: un inversor. Ninguno
     // de los dos tiene factura ni cronograma.
@@ -291,51 +322,61 @@ function openDetailModal(pago) {
     const periodo  = esNomina
         ? `${pago.ano_nomina}-${String(Number(pago.mes_nomina)).padStart(2, '0')}, periodo ${Number(pago.val_periodo)}`
         : '';
-    const origen = esNomina
-        ? `Archivo plano #${esc(pago.id_archivo_plano)} — Nómina ${esc(periodo)}`
-        : esInversion
-            ? `Archivo plano #${esc(pago.id_archivo_plano)} — Inversiones (módulo Financiero)`
-            : `Archivo plano #${esc(pago.id_archivo_plano)} — Cronograma #${esc(pago.id_cronograma)}`;
     const etiquetaBenef = esNomina ? 'Empleado' : esInversion ? 'Inversor' : 'Proveedor';
     const docBenef      = esNomina ? pago.id_empleado : esInversion ? pago.id_inversor : null;
+    const icono         = esNomina ? 'fa-user' : esInversion ? 'fa-hand-holding-dollar' : 'fa-truck';
+
+    // Franja del estado
+    const motivo = `${pago.des_motivo || 'Sin motivo registrado'}${pago.id_codigo ? ' (' + pago.id_codigo + ')' : ''}`;
+    const franja = {
+        APROBADO:  ['ok',   'fa-circle-check',       'El banco aprobó este pago', `Pagado el ${formatFecha(pago.fec_pago)}${pago.id_codigo ? ' · código ' + pago.id_codigo : ''}`],
+        PENDIENTE: ['warn', 'fa-clock',              'Pago pendiente', 'El banco todavía no confirma este pago'],
+        RECHAZADO: ['bad',  'fa-circle-exclamation', 'El banco rechazó este pago', motivo],
+    }[estado] || ['mute', 'fa-circle-info', capEstado(estado) || 'Sin estado', ''];
+
+    const referencia = esNomina
+        ? ['Nómina', `Periodo ${periodo}`]
+        : esInversion
+            ? ['Proyecto / cuota', `${pago.id_proyecto} — Cuota ${pago.id_cuota}`]
+            : ['Factura / cuota', `#${pago.id_factura} — Cuota ${pago.id_cuota}`];
+    const origen = esNomina
+        ? ['Origen', 'Nómina (Gestión Humana)']
+        : esInversion
+            ? ['Origen', 'Inversiones (módulo Financiero)']
+            : ['Cronograma', pago.id_cronograma ? `#${pago.id_cronograma}` : '—'];
+    const datos = [
+        ['fa-calendar-check', 'Fecha de pago', formatFecha(pago.fec_pago) || '—'],
+        ['fa-hashtag', referencia[0], referencia[1]],
+        ['fa-file-csv', 'Archivo plano', `#${pago.id_archivo_plano}`],
+        ['fa-diagram-project', origen[0], origen[1]],
+        ['fa-building-columns', 'Código del banco', pago.id_codigo || '—'],
+        ['fa-comment', 'Respuesta del banco', pago.des_motivo || (estado === 'APROBADO' ? 'Aprobado' : '—')],
+    ];
 
     document.getElementById('detail-content').innerHTML = `
-        ${bloqueMotivo}
-        <div class="detail-grid">
-            <div class="detail-item">
-                <span class="detail-label">${etiquetaBenef}</span>
-                <span class="detail-value">${esc(pago.nom_tercero) || '—'}${docBenef ? '<br><small>' + esc(pago.id_tipo) + ' ' + esc(docBenef) + '</small>' : ''}</span>
+        <div class="pg-franja ${franja[0]}" title="${esc(franja[3])}">
+            <i class="fas ${franja[1]}" aria-hidden="true"></i>
+            <div><b>${esc(franja[2])}</b>${franja[3] ? `<span>${esc(franja[3])}</span>` : ''}</div>
+        </div>
+        <div class="pg-ficha">
+            <span class="pg-ficha-ico" aria-hidden="true"><i class="fas ${icono}"></i></span>
+            <div class="pg-ficha-info">
+                <small>${etiquetaBenef}</small>
+                <b title="${esc(pago.nom_tercero)}">${esc(pago.nom_tercero) || '—'}</b>
+                ${docBenef ? `<span>${esc(pago.id_tipo)} ${esc(docBenef)}</span>` : ''}
             </div>
-            <div class="detail-item">
-                <span class="detail-label">${esNomina ? 'Nómina' : esInversion ? 'Proyecto / Cuota' : 'Factura / Cuota'}</span>
-                <span class="detail-value">${esNomina
-                    ? esc(periodo)
-                    : esInversion
-                        ? `${esc(pago.id_proyecto)} — Cuota ${esc(pago.id_cuota)}`
-                        : `#${esc(pago.id_factura)} — Cuota ${esc(pago.id_cuota)}`}</span>
+            <div class="pg-ficha-valor">
+                <small>Valor</small>
+                <b>${formatMoney(pago.val_pago)}</b>
+                <span class="badge ${CLASE_ESTADO[estado] || 'mute'}">${capEstado(estado)}</span>
             </div>
-            <div class="detail-item">
-                <span class="detail-label">Valor del Pago</span>
-                <span class="detail-value">${formatMoney(pago.val_pago)}</span>
-            </div>
-            <div class="detail-item">
-                <span class="detail-label">Estado</span>
-                <span class="detail-value">
-                    <span class="badge ${CLASE_ESTADO[estado] || 'mute'}">${capEstado(estado)}</span>
-                </span>
-            </div>
-            <div class="detail-item">
-                <span class="detail-label">Fecha de Pago</span>
-                <span class="detail-value">${formatFecha(pago.fec_pago)}</span>
-            </div>
-            <div class="detail-item">
-                <span class="detail-label">Respuesta del Banco</span>
-                <span class="detail-value">${esc(pago.id_codigo) || '—'}${pago.des_motivo ? '<br><small>' + esc(pago.des_motivo) + '</small>' : ''}</span>
-            </div>
-            <div class="detail-item detail-item-ancho">
-                <span class="detail-label">Origen</span>
-                <span class="detail-value">${origen}</span>
-            </div>
+        </div>
+        <div class="pg-datos">
+            ${datos.map(([ic, label, valor]) => `
+                <div class="pg-dato">
+                    <span class="pg-dato-ico" aria-hidden="true"><i class="fas ${ic}"></i></span>
+                    <div><small>${esc(label)}</small><b title="${esc(valor)}">${esc(valor)}</b></div>
+                </div>`).join('')}
         </div>
     `;
 
@@ -357,6 +398,11 @@ function closeDetailModal() {
 // por su consecutivo (línea 1, 2, 3...) y el servidor lo cruza con
 // tab_det_archivo_plano en el mismo orden de la descarga.
 let filasImportadas = [];
+let nombreArchivoImportado = '';   // nombre del CSV cargado (se muestra en el modal)
+// (01-dic) Tabla de la importación: 5 por página (primero las filas con error)
+const IMP_POR_PAGINA = 5;
+let impOrden  = [];
+let impPagina = 1;
 
 // Detecta ';' o ',' según cuál aparezca más en el encabezado
 function detectarSeparador(linea) {
@@ -439,14 +485,17 @@ function parsearCSV(texto) {
     const iCuenta  = indiceColumna(cols, 'cuenta_destino');
     const iValor   = indiceColumna(cols, 'valor_a_pagar', 'valor');
 
-    if (iArchivo === -1 || iConsec === -1 || iEstado === -1 || iCodigo === -1) {
+    // Cuenta destino y valor son obligatorios: con ellos se comprueba que el
+    // banco pagó exactamente lo que el ERP mandó a pagar.
+    if (iArchivo === -1 || iConsec === -1 || iEstado === -1 || iCodigo === -1 || iCuenta === -1 || iValor === -1) {
         // ¿Cargaron el archivo plano que se ENVÍA al banco en lugar de la respuesta?
         if (iConsec === -1 && iEstado === -1 && cols.includes('valor_a_pagar') && cols.includes('cuenta_destino')) {
             return { error: 'Este es el archivo plano que se envía al banco, no la respuesta del banco. Genere la respuesta con el simulador (o la que devuelva el banco) y cargue ese archivo.' };
         }
         const faltan = [
             [iArchivo, 'ID Archivo Plano'], [iConsec, 'Consecutivo'],
-            [iEstado, 'Estado'], [iCodigo, 'Código Respuesta']
+            [iEstado, 'Estado'], [iCodigo, 'Código Respuesta'],
+            [iCuenta, 'Cuenta Destino'], [iValor, 'Valor a Pagar']
         ].filter(([i]) => i === -1).map(([, n]) => n);
         return { error: `A la respuesta del banco le falta(n) la(s) columna(s): ${faltan.join(', ')}. `
                       + `Encabezado leído: ${cols.filter(Boolean).slice(0, 8).join(', ')}${cols.length > 8 ? '…' : ''}.` };
@@ -489,8 +538,14 @@ function validarFila(fila, vistas) {
     if (fila.codigo_respuesta.length > 10) {
         return 'El código de respuesta supera 10 caracteres.';
     }
+    if (fila.cuenta_destino === '') {
+        return 'Falta la cuenta destino: sin ella no se puede verificar a qué cuenta pagó el banco.';
+    }
+    if (fila.valor_a_pagar === '' || !/^\d+(\.\d+)?$/.test(fila.valor_a_pagar)) {
+        return `Valor "${fila.valor_a_pagar || 'vacío'}" no válido: sin él no se puede verificar cuánto pagó el banco.`;
+    }
     if (fila.fecha_pago !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(fila.fecha_pago) && !/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(fila.fecha_pago)) {
-        return `Fecha de pago "${fila.fecha_pago}" no válida (use AAAA-MM-DD).`;
+        return `Fecha de pago "${fila.fecha_pago}" no válida (use AAAA-MM-DD, DD/MM/AAAA o MM/DD/AAAA).`;
     }
     const clave = `${Number(fila.id_archivo_plano)}-${Number(fila.consecutivo)}`;
     if (vistas.has(clave)) {
@@ -502,33 +557,28 @@ function validarFila(fila, vistas) {
 
 function renderImportacion() {
     const lista = document.getElementById('import-filas-list');
-    const validas   = filasImportadas.filter(f => !f.error);
-    const invalidas = filasImportadas.filter(f => f.error);
+    const validas    = filasImportadas.filter(f => !f.error);
+    const invalidas  = filasImportadas.filter(f => f.error);
+    const aprobadas  = validas.filter(f => f.estado === 'APROBADO');
+    const rechazadas = validas.filter(f => f.estado === 'RECHAZADO');
+    const suma = filas => filas.reduce((n, f) => n + Number(f.valor_a_pagar || 0), 0);
+    const n = (cant, uno, varios) => `${cant} ${cant === 1 ? uno : varios}`;
 
-    setText('import-total',     filasImportadas.length);
-    setText('import-validas',   validas.length);
-    setText('import-invalidas', invalidas.length);
+    // Archivo y resumen
+    setText('import-nombre-archivo', nombreArchivoImportado || 'Archivo CSV');
+    setText('import-total',            n(filasImportadas.length, 'fila', 'filas'));
+    setText('import-aprobados',        aprobadas.length);
+    setText('import-aprobados-valor',  `${formatMoney(suma(aprobadas))} pagados`);
+    setText('import-rechazados',       rechazadas.length);
+    setText('import-rechazados-valor', `${formatMoney(suma(rechazadas))} no pagados`);
+    setText('import-invalidas',        invalidas.length);
+    setText('import-errores-txt',      invalidas.length ? 'No se aplicarán' : 'Todo el archivo es válido');
+    document.getElementById('import-kpi-errores')?.classList.toggle('warn', invalidas.length > 0);
 
-    if (filasImportadas.length === 0) {
-        lista.innerHTML = '<p class="import-vacio">El archivo no trae filas para aplicar.</p>';
-    } else {
-        lista.innerHTML = filasImportadas.map(f => {
-            const valor   = f.valor_a_pagar !== '' ? ' — ' + formatMoney(f.valor_a_pagar) : '';
-            const detalle = f.error
-                ? esc(f.error)
-                : `${capEstado(f.estado)} — ${esc(f.codigo_respuesta)}${f.descripcion ? ' ' + esc(f.descripcion) : ''}${f.fecha_pago ? ' — ' + esc(formatFecha(f.fecha_pago)) : ''}`;
-            return `
-                <div class="import-row ${f.error ? 'invalida' : 'valida'}">
-                    <span class="import-row-icon">
-                        <i class="fas fa-${f.error ? 'xmark' : 'check'}"></i>
-                    </span>
-                    <div class="import-row-info">
-                        <span class="import-row-pago">Archivo #${esc(f.id_archivo_plano) || '—'} — Línea ${esc(f.consecutivo) || '—'}${f.nombre_proveedor ? ' · ' + esc(f.nombre_proveedor) : ''}${valor}</span>
-                        <span class="import-row-meta">Fila ${f.linea} del CSV · ${detalle}</span>
-                    </div>
-                </div>`;
-        }).join('');
-    }
+    // Primero las filas con error, para que se vean en la primera página
+    impOrden  = [...invalidas, ...validas];
+    impPagina = 1;
+    renderFilasImportacion();
 
     setVal('hid-filas-importar', JSON.stringify(validas.map(f => ({
         id_archivo_plano:    f.id_archivo_plano,
@@ -543,10 +593,86 @@ function renderImportacion() {
 
     const btn = document.getElementById('import-btn-apply');
     if (btn) btn.disabled = validas.length === 0;
+    setText('import-btn-texto', validas.length > 0 ? `Aplicar ${n(validas.length, 'pago', 'pagos')}` : 'Aplicar pagos');
 
-    setText('import-subtitle', validas.length > 0
-        ? `${validas.length} de ${filasImportadas.length} fila(s) se pueden aplicar`
-        : 'Ninguna fila del archivo se puede aplicar');
+    // (01-dic) El subtítulo dice qué va a pasar al aplicar (antes iba en el pie)
+    let subtitulo = 'Revise los pagos antes de aplicarlos';
+    if (validas.length === 0) {
+        subtitulo = 'Ninguna fila del archivo se puede aplicar: corrija el archivo y vuelva a cargarlo';
+    } else if (invalidas.length > 0) {
+        subtitulo = `${validas.length === 1 ? 'Se aplicará' : 'Se aplicarán'} ${n(validas.length, 'pago', 'pagos')}; ${invalidas.length === 1 ? 'la fila con error se omite' : `las ${invalidas.length} filas con error se omiten`}`;
+    }
+    setText('import-subtitle', subtitulo);
+    document.getElementById('import-subtitle')?.classList.toggle('aviso', invalidas.length > 0);
+}
+
+// Pinta la página actual de la tabla (filas de alto fijo y filas vacías al final)
+function renderFilasImportacion() {
+    const lista = document.getElementById('import-filas-list');
+    const slot  = document.getElementById('imp-pag-slot');
+    if (!lista) return;
+    if (slot) slot.innerHTML = '';
+
+    if (impOrden.length === 0) {
+        lista.innerHTML = `
+            <div class="imp-vacio">
+                <i class="fas fa-file-circle-question" aria-hidden="true"></i>
+                <p>El archivo no trae filas para aplicar.</p>
+            </div>`;
+        return;
+    }
+    const pg = paginar(impOrden, impPagina, IMP_POR_PAGINA);
+    impPagina = pg.actual;
+    {
+        const cabecera = `
+            <div class="imp-cab" aria-hidden="true">
+                <span>Beneficiario</span><span>Respuesta del banco</span><span>Fecha de pago</span><span class="der">Valor</span>
+            </div>`;
+        lista.innerHTML = cabecera + pg.items.map(f => {
+            const nombre = f.nombre_proveedor || (f.documento_proveedor ? `Documento ${f.documento_proveedor}` : 'Beneficiario sin nombre');
+            const ref = [
+                f.documento_proveedor && f.nombre_proveedor ? `Doc. ${esc(f.documento_proveedor)}` : '',
+                f.id_archivo_plano ? `Archivo #${esc(f.id_archivo_plano)}` : '',
+            ].filter(Boolean).join(' · ');
+            const quien = `
+                <div class="imp-quien">
+                    <b title="${esc(nombre)}">${esc(nombre)}</b>
+                    ${ref ? `<small>${ref}</small>` : ''}
+                </div>`;
+            const valor = `<div class="imp-valor">${f.valor_a_pagar !== '' && /^\d+(\.\d+)?$/.test(f.valor_a_pagar) ? formatMoney(f.valor_a_pagar) : '—'}</div>`;
+
+            if (f.error) {
+                return `
+                    <div class="imp-fila error">
+                        ${quien}
+                        <div class="imp-error" title="Fila ${esc(f.linea)} del archivo: ${esc(f.error)}">
+                            <i class="fas fa-circle-exclamation" aria-hidden="true"></i>
+                            <span><b>Fila ${esc(f.linea)} del archivo:</b> ${esc(f.error)}</span>
+                        </div>
+                        ${valor}
+                    </div>`;
+            }
+
+            const aprobado = f.estado === 'APROBADO';
+            const codigo   = [f.codigo_respuesta, f.descripcion].filter(Boolean).map(esc).join(' · ');
+            return `
+                <div class="imp-fila">
+                    ${quien}
+                    <div class="imp-respuesta">
+                        <span class="imp-estado ${aprobado ? 'ok' : 'bad'}">
+                            <i class="fas fa-${aprobado ? 'check' : 'xmark'}" aria-hidden="true"></i>${aprobado ? 'Aprobado' : 'Rechazado'}
+                        </span>
+                        ${codigo ? `<small title="${codigo}">${codigo}</small>` : ''}
+                    </div>
+                    <div class="imp-fecha" data-label="Fecha de pago">${f.fecha_pago ? esc(formatFecha(f.fecha_pago)) : '—'}</div>
+                    ${valor}
+                </div>`;
+        }).join('') + '<div class="imp-fila imp-fila-vacia" aria-hidden="true"></div>'.repeat(IMP_POR_PAGINA - pg.items.length);
+    }
+    if (slot) slot.innerHTML = htmlPaginadorModal({
+        actual: pg.actual, paginas: pg.paginas, ini: pg.ini, cantidad: pg.items.length, total: impOrden.length,
+        nombre: 'filas', attr: 'data-imp-pag', aria: 'Páginas de la respuesta del banco',
+    });
 }
 
 // El simulador guarda la respuesta en UTF-8, pero si alguien la abre en
@@ -574,6 +700,7 @@ function leerArchivoCSV(archivo) {
         }
 
         const vistas = new Set();
+        nombreArchivoImportado = archivo.name || '';
         filasImportadas = filas.map(f => ({ ...f, error: validarFila(f, vistas) }));
         renderImportacion();
         show('modal-import');
@@ -585,7 +712,10 @@ function leerArchivoCSV(archivo) {
 
 function closeImportModal() {
     hide('modal-import');
+    document.querySelector('#modal-import .imp-ayuda')?.removeAttribute('open');
     filasImportadas = [];
+    impOrden = [];
+    nombreArchivoImportado = '';
     setVal('csv-input', '');
 }
 
@@ -613,6 +743,17 @@ async function aplicarImportacion() {
             console.warn('[pagos] Filas omitidas:\n' + result.omitidas.join('\n'));
         }
 
+        // TODO O NADA: si hubo cualquier problema no se aplicó ningún pago.
+        // Se muestran TODOS los problemas en una ventana que hay que leer y
+        // cerrar (un aviso corto se puede pasar por alto).
+        const hayInc   = Array.isArray(result.inconsistencias) && result.inconsistencias.length > 0;
+        const hayOtros = Array.isArray(result.omitidas) && result.omitidas.length > 0;
+        if (!result.success && (hayInc || hayOtros)) {
+            mostrarAlertaInconsistencias(result);
+            btn.disabled = false;
+            return;
+        }
+
         if (result.success) {
             // Al recargar se abre la pestaña de lo que se importó (si fue de un solo tipo)
             const t = result.aplicadas_tipo || {};
@@ -634,6 +775,138 @@ async function aplicarImportacion() {
     } catch (err) {
         showToast('Error de conexión', 'error');
         btn.disabled = false;
+    }
+}
+
+// ============================================================
+// 4.1 ALERTA DE INCONSISTENCIAS
+// ------------------------------------------------------------
+// El banco respondió una cuenta, un valor o un documento distinto al que
+// tenía el ERP. Esas líneas NO se dieron por pagadas: puede que alguien haya
+// modificado el archivo plano antes de subirlo al banco.
+// ============================================================
+const CAMPO_INCONSISTENCIA = {
+    CUENTA:    'Cuenta destino',
+    VALOR:     'Valor',
+    DOCUMENTO: 'Documento',
+    TOTAL:     'Total del archivo',
+};
+
+let recargarAlCerrarAlerta = false;
+// (01-dic) Pestañas y paginación de la alerta
+const INC_POR_PAGINA   = 4;   // tarjetas (2 × 2)
+const OTROS_POR_PAGINA = 6;
+const alertaInc = { tab: 'datos', inc: [], otros: [], pagina: { datos: 1, otros: 1 } };
+
+function mostrarAlertaInconsistencias(result) {
+    const inc   = result.inconsistencias || [];
+    const otros = result.omitidas || [];
+
+    // Valor y total llegan como número sin formato: se muestran como dinero
+    const dato = (campo, v) => {
+        if (v === null || v === undefined || String(v).trim() === '') return '';
+        return (campo === 'VALOR' || campo === 'TOTAL') && /^-?\d+(\.\d+)?$/.test(String(v).trim())
+            ? formatMoney(v) : String(v);
+    };
+    const ICONO_CAMPO = { CUENTA: 'fa-building-columns', VALOR: 'fa-dollar-sign', DOCUMENTO: 'fa-id-card', TOTAL: 'fa-sack-dollar' };
+
+    alertaInc.inc   = inc;
+    alertaInc.otros = otros;
+    alertaInc.pagina = { datos: 1, otros: 1 };
+    alertaInc.dato = dato;
+    alertaInc.icono = ICONO_CAMPO;
+
+    setText('alerta-inc-titulo', inc.length === 1 ? '1 dato no coincide con el ERP' : `${inc.length} datos no coinciden con el ERP`);
+    setText('alerta-otros-titulo', inc.length === 0
+        ? (otros.length === 1 ? '1 problema' : `${otros.length} problemas`)
+        : (otros.length === 1 ? '1 problema más' : `${otros.length} problemas más`));
+    setText('inc-cnt-datos', inc.length);
+    setText('inc-cnt-otros', otros.length);
+    // Solo se muestran las pestañas que tienen algo; se abre la primera con contenido
+    const tabDatos = document.getElementById('inc-tab-datos');
+    const tabOtros = document.getElementById('inc-tab-otros');
+    if (tabDatos) tabDatos.hidden = inc.length === 0;
+    if (tabOtros) tabOtros.hidden = otros.length === 0;
+    cambiarTabAlerta(inc.length ? 'datos' : 'otros');
+
+    // Si se guardaron inconsistencias, al cerrar se recarga para verlas en el
+    // detalle; si no, se deja la ventana de importar abierta para reintentar.
+    recargarAlCerrarAlerta = inc.length > 0;
+    show('modal-alerta-inc');
+    setTimeout(() => document.getElementById('alerta-inc-btn-ok')?.focus(), 50);
+}
+
+function cambiarTabAlerta(tab) {
+    alertaInc.tab = tab;
+    document.querySelectorAll('#modal-alerta-inc .inc-tab').forEach(t => {
+        const activa = t.dataset.incTab === tab;
+        t.classList.toggle('activa', activa);
+        t.setAttribute('aria-selected', activa ? 'true' : 'false');
+    });
+    document.querySelectorAll('#modal-alerta-inc [data-inc-panel]').forEach(p => { p.hidden = p.dataset.incPanel !== tab; });
+    renderAlertaPagina();
+}
+
+// Página actual de la pestaña abierta + paginador del pie
+function renderAlertaPagina() {
+    const slot = document.getElementById('inc-pag-slot');
+    if (alertaInc.tab === 'datos') {
+        const pg = paginar(alertaInc.inc, alertaInc.pagina.datos, INC_POR_PAGINA);
+        alertaInc.pagina.datos = pg.actual;
+        const dato = alertaInc.dato, ICONO_CAMPO = alertaInc.icono;
+        const lista = document.getElementById('alerta-inc-lista');
+        if (lista) lista.innerHTML = pg.items.map(i => {
+            const deTodo = Number(i.linea) <= 0;
+            const ref = `Archivo #${esc(i.id_archivo_plano)}${deTodo ? '' : ' · línea ' + esc(i.linea)}`;
+            const banco = dato(i.campo, i.banco);
+            const erp   = dato(i.campo, i.erp);
+            const quien = deTodo ? 'Todo el archivo' : (i.beneficiario || 'Beneficiario sin nombre');
+            return `
+                <div class="inc-item">
+                    <div class="inc-item-cab">
+                        <div class="inc-item-quien">
+                            <b title="${esc(quien)}">${esc(quien)}</b>
+                            <small>${ref}</small>
+                        </div>
+                        <span class="inc-campo"><i class="fas ${ICONO_CAMPO[i.campo] || 'fa-circle-info'}" aria-hidden="true"></i>${esc(CAMPO_INCONSISTENCIA[i.campo] || i.campo)}</span>
+                    </div>
+                    <div class="inc-comparar">
+                        <div class="inc-valor banco">
+                            <small>El banco dice</small>
+                            <b class="${banco ? '' : 'vacio'}" title="${esc(banco || '(vacío)')}">${esc(banco || '(vacío)')}</b>
+                        </div>
+                        <span class="inc-distinto" aria-label="es distinto de">≠</span>
+                        <div class="inc-valor erp">
+                            <small>El ERP tiene</small>
+                            <b class="${erp ? '' : 'vacio'}" title="${esc(erp || '—')}">${esc(erp || '—')}</b>
+                        </div>
+                    </div>
+                </div>`;
+        }).join('');
+        if (slot) slot.innerHTML = htmlPaginadorModal({
+            actual: pg.actual, paginas: pg.paginas, ini: pg.ini, cantidad: pg.items.length, total: alertaInc.inc.length,
+            nombre: 'datos', attr: 'data-inc-pag', aria: 'Páginas de datos que no coinciden',
+        });
+    } else {
+        const pg = paginar(alertaInc.otros, alertaInc.pagina.otros, OTROS_POR_PAGINA);
+        alertaInc.pagina.otros = pg.actual;
+        const lista = document.getElementById('alerta-otros-lista');
+        if (lista) lista.innerHTML = pg.items.map(o =>
+            `<li title="${esc(o)}"><i class="fas fa-circle-exclamation" aria-hidden="true"></i><span>${esc(o)}</span></li>`
+        ).join('') + '<li class="inc-otros-vacio" aria-hidden="true"></li>'.repeat(OTROS_POR_PAGINA - pg.items.length);
+        if (slot) slot.innerHTML = htmlPaginadorModal({
+            actual: pg.actual, paginas: pg.paginas, ini: pg.ini, cantidad: pg.items.length, total: alertaInc.otros.length,
+            nombre: 'problemas', attr: 'data-inc-pag', aria: 'Páginas de problemas',
+        });
+    }
+}
+
+function cerrarAlertaInconsistencias() {
+    hide('modal-alerta-inc');
+    if (recargarAlCerrarAlerta) {
+        recargarAlCerrarAlerta = false;
+        closeImportModal();
+        location.reload();
     }
 }
 
@@ -688,6 +961,28 @@ function initHistorialModule() {
     document.getElementById('close-import-modal')?.addEventListener('click', closeImportModal);
     document.getElementById('cancel-import-modal')?.addEventListener('click', closeImportModal);
     document.getElementById('import-btn-apply')?.addEventListener('click', aplicarImportacion);
+    document.getElementById('alerta-inc-btn-ok')?.addEventListener('click', cerrarAlertaInconsistencias);
+
+    // (01-dic) Paginadores de las ventanas y pestañas de la alerta
+    document.getElementById('imp-pag-slot')?.addEventListener('click', e => {
+        const btn = e.target.closest('[data-imp-pag]');
+        if (!btn || btn.disabled) return;
+        impPagina = parseInt(btn.dataset.impPag, 10) || 1;
+        renderFilasImportacion();
+    });
+    document.getElementById('inc-pag-slot')?.addEventListener('click', e => {
+        const btn = e.target.closest('[data-inc-pag]');
+        if (!btn || btn.disabled) return;
+        alertaInc.pagina[alertaInc.tab] = parseInt(btn.dataset.incPag, 10) || 1;
+        renderAlertaPagina();
+    });
+    document.querySelectorAll('#modal-alerta-inc .inc-tab').forEach(t =>
+        t.addEventListener('click', () => cambiarTabAlerta(t.dataset.incTab)));
+    // La ayuda «¿Qué debe traer el archivo?» se cierra al hacer clic por fuera
+    document.addEventListener('mousedown', e => {
+        const ayuda = document.querySelector('#modal-import .imp-ayuda[open]');
+        if (ayuda && !ayuda.contains(e.target)) ayuda.removeAttribute('open');
+    });
 
     // Los modales NO se cierran al hacer clic por fuera (en el fondo oscuro):
     // así no se pierde lo que se lleva escrito en un formulario por un clic

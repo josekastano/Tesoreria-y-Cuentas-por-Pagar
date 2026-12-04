@@ -55,6 +55,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Content-Type: application/json');
     $respuesta = ['success' => false, 'message' => '', 'errors' => []];
 
+    // ---------- LISTA BLANCA (librería común erpadso/lib, paso 4) ----------
+    // Primero se valida el FORMATO de todo lo que llega y solo después se
+    // convierte con (int)/(float) o se manda a la base. Un campo vacío pasa
+    // aquí: lo obligatorio lo sigue validando cada acción más abajo.
+    // a) Datos que no digita el usuario (ocultos): aviso general.
+    $err_formato = erp_errores_formato([
+        'hid_id_caja_menor'  => ['numero', 'err-hid-caja', 'Caja no válida.'],
+        'hid_edit_id'        => ['numero', 'err-hid-caja', 'Caja no válida.'],
+        'hid_mov_id_caja'    => ['numero', 'err-hid-caja', 'Caja no válida.'],
+        'hid_estado_id_caja' => ['numero', 'err-hid-caja', 'Movimiento no válido.'],
+        'hid_estado_id_mov'  => ['numero', 'err-hid-caja', 'Movimiento no válido.'],
+        'sel_nuevo_estado'   => ['numero', 'err-hid-caja', 'Estado no válido.'],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['message'] = reset($err_formato);
+        echo json_encode($respuesta);
+        exit;
+    }
+    // b) Campos del formulario: el error sale debajo de cada campo.
+    $err_formato = erp_errores_formato([
+        'txt_nom_caja_menor'      => ['nombre', 'err-new-nombre', erp_msg_lista_blanca('El nombre de la caja', 'nombre')],
+        'txt_edit_nom_caja_menor' => ['nombre', 'err-edit-nombre', erp_msg_lista_blanca('El nombre de la caja', 'nombre')],
+        'txt_monto_asignado'      => ['numero', 'err-new-monto', 'El monto solo admite números enteros, sin puntos ni signos.'],
+        'txt_concepto'            => ['texto', 'err-mov-concepto', erp_msg_lista_blanca('El concepto', 'texto')],
+        'txt_val_movimiento'      => ['numero', 'err-mov-valor', 'El valor solo admite números enteros, sin puntos ni signos.'],
+    ]);
+    // Fechas (AAAA-MM-DD): la lista blanca no trae tipo fecha.
+    foreach (['txt_fecha_movimiento' => 'err-mov-fecha'] as $campo_fecha => $id_err_fecha) {
+        $v_fecha = $_POST[$campo_fecha] ?? '';
+        if ($v_fecha === '') continue;
+        if (!is_string($v_fecha) || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v_fecha, $p_fecha)
+            || !checkdate((int)$p_fecha[2], (int)$p_fecha[3], (int)$p_fecha[1])) {
+            $err_formato[$id_err_fecha] = 'La fecha no es válida.';
+        }
+    }
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['errors'] = $err_formato;
+        echo json_encode($respuesta);
+        exit;
+    }
+
     try {
         // ---------- OBTENER MOVIMIENTOS DE UNA CAJA (para el modal de detalle) ----------
         if (isset($_POST['btn_ver_movimientos'])) {
@@ -229,10 +272,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
 
     } catch (Throwable $e) { // Throwable: también atrapa errores fatales de PHP y responde JSON
-        $mensaje = limpiar_error_pgsql($e->getMessage());
-        if (empty($mensaje)) {
-            $mensaje = $e->getMessage();
-        }
+        $mensaje = erp_limpiar_error_pg($e);   // librería común: mensaje claro, detalle técnico al log
         $respuesta['message'] = $mensaje;
         echo json_encode($respuesta);
         exit;
@@ -304,7 +344,7 @@ ob_start();
         <div class="filter-row">
             <div class="search-wrapper">
                 <span class="search-icon"><i class="fas fa-search"></i></span>
-                <input type="search" id="caja-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por nombre o número de caja...">
+                <input type="search" id="caja-search" class="search-input" maxlength="60" autocomplete="off" placeholder="Buscar por nombre o número de caja..." data-texto="busqueda">
             </div>
             <div class="filter-toggle-group" role="group" aria-label="Estado" data-para="caja-filtro-estado">
                 <button type="button" class="filter-toggle active" data-valor="all" aria-pressed="true">Todas <span class="count" id="caja-cnt-all"></span></button>
@@ -352,7 +392,7 @@ ob_start();
                 <input type="hidden" name="btn_nuevo" value="1">
                 <div class="form-field">
                     <label class="form-label">Nombre de la Caja <span class="required">*</span></label>
-                    <input type="text" id="new-nom-caja" name="txt_nom_caja_menor" class="form-input" placeholder="Ej: Caja Menor Bodega" minlength="3" maxlength="50">
+                    <input type="text" id="new-nom-caja" name="txt_nom_caja_menor" class="form-input" placeholder="Ej: Caja Menor Bodega" minlength="3" maxlength="50" data-texto="nombre" data-error="err-new-nombre">
                     <span class="field-error" id="err-new-nombre"></span>
                 </div>
                 <div class="form-field">
@@ -386,7 +426,7 @@ ob_start();
                 <input type="hidden" name="hid_edit_id" id="edit-caja-id" value="">
                 <div class="form-field">
                     <label class="form-label">Nombre de la Caja <span class="required">*</span></label>
-                    <input type="text" id="edit-nom-caja" name="txt_edit_nom_caja_menor" class="form-input" minlength="3" maxlength="50">
+                    <input type="text" id="edit-nom-caja" name="txt_edit_nom_caja_menor" class="form-input" minlength="3" maxlength="50" data-texto="nombre" data-error="err-edit-nombre">
                     <span class="field-error" id="err-edit-nombre"></span>
                 </div>
                 <div class="form-field">
@@ -428,7 +468,7 @@ ob_start();
                     <div class="form-grid">
                         <div class="form-field">
                             <label class="form-label">Concepto <span class="required">*</span></label>
-                            <input type="text" id="mov-concepto" name="txt_concepto" class="form-input" placeholder="Ej: Papelería oficina" maxlength="200">
+                            <input type="text" id="mov-concepto" name="txt_concepto" class="form-input" placeholder="Ej: Papelería oficina" maxlength="200" data-texto="texto" data-error="err-mov-concepto">
                             <span class="field-error" id="err-mov-concepto"></span>
                         </div>
                         <div class="form-field">

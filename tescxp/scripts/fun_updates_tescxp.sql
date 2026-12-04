@@ -39,6 +39,12 @@ CREATE OR REPLACE FUNCTION fun_update_festivos (wid_festivo     tab_festivos.id_
 $BODY$
 BEGIN
 
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wnom_festivo IS NOT NULL AND wnom_festivo <> '' AND wnom_festivo !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El nombre del festivo solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
+
 -- VALIDAR QUE EL ID DEL FESTIVO NO SEA NULO
     IF wid_festivo IS NULL THEN
         RAISE EXCEPTION 'El ID del festivo no puede ser nulo.';
@@ -101,6 +107,12 @@ CREATE OR REPLACE FUNCTION fun_update_enc_caja_menor (wid_caja_menor      tab_en
                                                       wnom_caja_menor     tab_enc_caja_menor.nom_caja_menor%TYPE) RETURNS BOOLEAN AS
 $BODY$
 BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wnom_caja_menor IS NOT NULL AND wnom_caja_menor <> '' AND wnom_caja_menor !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El nombre de la caja solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
 
 -- VALIDAR QUE EL ID DE LA CAJA MENOR NO SEA NULO
     IF wid_caja_menor IS NULL THEN
@@ -436,6 +448,12 @@ CREATE OR REPLACE FUNCTION fun_update_enc_cronopagos (wid_cronograma      tab_en
 $BODY$
 BEGIN
 
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wnom_cronograma IS NOT NULL AND wnom_cronograma <> '' AND wnom_cronograma !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El nombre del cronograma solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
+
 -- VALIDAR QUE EL ID DEL CRONOGRAMA NO SEA NULO
     IF wid_cronograma IS NULL THEN
         RAISE EXCEPTION 'El ID del cronograma no puede ser nulo.';
@@ -495,6 +513,12 @@ CREATE OR REPLACE FUNCTION fun_update_enc_archivo_plano (wid_archivo_plano   tab
                                                          wnom_archivo        tab_enc_archivo_plano.nom_archivo%TYPE) RETURNS BOOLEAN AS
 $BODY$
 BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wnom_archivo IS NOT NULL AND wnom_archivo <> '' AND wnom_archivo !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El nombre del archivo solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
 
 -- VALIDAR QUE EL ID DEL ARCHIVO PLANO NO SEA NULO
     IF wid_archivo_plano IS NULL THEN
@@ -563,6 +587,12 @@ CREATE OR REPLACE FUNCTION fun_update_codigos_respuesta_banco (wid_codigo      t
 $BODY$
 BEGIN
 
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wdes_motivo IS NOT NULL AND wdes_motivo <> '' AND wdes_motivo !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 \n\r.,;:¿?¡!()"''%/-]+$' THEN
+        RAISE EXCEPTION 'La descripción solo admite letras, números, espacios y los signos . , ; : ¿ ? ¡ ! ( ) - " '' %% /';
+    END IF;
+
 -- VALIDAR QUE LOS CAMPOS NO SEAN NULOS
     IF wid_codigo IS NULL THEN
         RAISE EXCEPTION 'El código de respuesta no puede ser nulo.';
@@ -617,6 +647,12 @@ CREATE OR REPLACE FUNCTION fun_update_bancos (wid_banco     tab_bancos.id_banco%
                                               wind_estado    tab_bancos.ind_estado%TYPE) RETURNS BOOLEAN AS
 $BODY$
 BEGIN
+
+-- FORMATO: lista blanca de caracteres (mismo patrón que erp_lib en PHP y JS).
+-- Un valor vacío o nulo pasa aquí; lo obligatorio lo validan las reglas de abajo.
+    IF wnom_banco IS NOT NULL AND wnom_banco <> '' AND wnom_banco !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 .,&()/''-]+$' THEN
+        RAISE EXCEPTION 'El nombre del banco solo admite letras, números, espacios y los signos . , - & ( ) / ''';
+    END IF;
 
 -- VALIDAR QUE EL ID DEL BANCO NO SEA NULO
     IF wid_banco IS NULL THEN
@@ -869,8 +905,9 @@ LANGUAGE PLPGSQL;
 
 --------------------------------------------------------------------------------------------------------------------------------------
 -- FUNCIÓN: EDITAR UN ARCHIVO DE NÓMINA (nombre, cuenta de origen y fecha)
--- Nómina no elige de qué cuenta sale el dinero: Tesorería lo ajusta aquí
--- antes de descargarlo.
+-- Tesorería puede cambiar de qué cuenta sale el dinero y cuándo se aplica
+-- mientras no lo haya descargado (también en los archivos viejos que Nómina
+-- enviaba directo).
 --------------------------------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fun_update_archivo_nomina (wid_archivo_plano  tab_enc_archivo_plano.id_archivo_plano%TYPE,
                                                       wnom_archivo       tab_enc_archivo_plano.nom_archivo%TYPE,
@@ -927,14 +964,15 @@ CREATE OR REPLACE FUNCTION fun_update_pagos_nomina (wid_pago_nomina  tab_pagos_n
                                                     westado_pago     tab_pagos_nomina.estado_pago%TYPE,
                                                     wid_codigo       tab_pagos_nomina.id_codigo%TYPE) RETURNS BOOLEAN AS
 $BODY$
-DECLARE wpago RECORD;
+DECLARE wpago           RECORD;
+        wid_cronograma  tab_det_archivo_nomina.id_cronograma%TYPE;
 BEGIN
 
     IF wid_pago_nomina IS NULL OR westado_pago IS NULL OR wid_codigo IS NULL THEN
         RAISE EXCEPTION 'Pago, estado y código de respuesta son obligatorios.';
     END IF;
 
-    SELECT p.estado_pago, p.id_banco, p.ano_nomina, p.mes_nomina, p.val_periodo, p.id_empleado, p.fec_pago
+    SELECT p.estado_pago, p.id_banco, p.ano_nomina, p.mes_nomina, p.val_periodo, p.id_empleado, p.fec_pago, p.id_archivo_plano
       INTO wpago
       FROM tab_pagos_nomina p
      WHERE p.id_pago_nomina = wid_pago_nomina;
@@ -966,6 +1004,19 @@ BEGIN
 
     PERFORM fun_aplicar_respuesta_nomina(wpago.ano_nomina, wpago.mes_nomina, wpago.val_periodo,
                                          wpago.id_empleado, westado_pago, wpago.fec_pago);
+
+-- (cxp-nomina 30-nov) Cerrar el cronograma de la nómina si el banco ya respondió todo
+    SELECT d.id_cronograma INTO wid_cronograma
+      FROM tab_det_archivo_nomina d
+     WHERE d.id_archivo_plano = wpago.id_archivo_plano
+       AND d.ano_nomina       = wpago.ano_nomina
+       AND d.mes_nomina       = wpago.mes_nomina
+       AND d.val_periodo      = wpago.val_periodo
+       AND d.id_empleado      = wpago.id_empleado;
+
+    IF wid_cronograma IS NOT NULL THEN
+        PERFORM fun_cerrar_cronograma_procesado(wid_cronograma);
+    END IF;
 
     RETURN TRUE;
 

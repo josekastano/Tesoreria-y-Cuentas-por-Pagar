@@ -19,6 +19,19 @@ if (!defined('INCLUDE_MENU_PRINCIPAL')) {
 require_once('prepare_tescxp.php');
 
 // ============================================================
+// SEGURIDAD: solo el líder del área de Tesorería entra a este menú
+// ============================================================
+// Así nadie más puede importar la respuesta del banco ni marcar pagos como pagados o rechazados. La regla está en acceso_tesoreria.php (la misma de Bancos por
+// proveedor). Va antes de cualquier acción POST.
+require_once(__DIR__ . '/acceso_tesoreria.php');
+if (!tescxp_exigir_lider_tesoreria($es_lider_tesoreria ?? null, 'mod-historial',
+        'Historial de pagos',
+        'Respuesta del banco a los pagos de proveedores, nómina e inversiones. Haga clic en un pago para ver su detalle.',
+        'Solo el líder del área de Tesorería puede ver los pagos e importar la respuesta del banco.')) {
+    return;
+}
+
+// ============================================================
 // RESPONDER JSON
 // ------------------------------------------------------------
 // menu_principal.php ya imprimió el layout antes de incluir esta página:
@@ -59,16 +72,43 @@ function limpiar_celda($valor): string {
 }
 
 // Acepta AAAA-MM-DD o DD/MM/AAAA (si alguien guardó la respuesta desde Excel)
-function fecha_iso(string $f): ?string {
+// Fecha de la respuesta del banco -> AAAA-MM-DD (o null si no es válida).
+// Acepta AAAA-MM-DD y fechas con "/" en dos órdenes:
+//   'DMY' = día/mes/año (Colombia: 26/11/2026)
+//   'MDY' = mes/día/año (Estados Unidos: 11/26/2026; Excel lo deja así si
+//           el computador está en inglés)
+// El orden lo decide detectar_formato_fechas() mirando TODO el archivo.
+function fecha_iso(string $f, string $orden = 'DMY'): ?string {
     if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $f)) {
         $d = DateTime::createFromFormat('Y-m-d', $f);
         return ($d && $d->format('Y-m-d') === $f) ? $f : null;
     }
     if (preg_match('/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/', $f, $m)) {
-        return checkdate((int)$m[2], (int)$m[1], (int)$m[3])
-            ? sprintf('%04d-%02d-%02d', $m[3], $m[2], $m[1]) : null;
+        [$dia, $mes] = $orden === 'MDY' ? [(int)$m[2], (int)$m[1]] : [(int)$m[1], (int)$m[2]];
+        return checkdate($mes, $dia, (int)$m[3])
+            ? sprintf('%04d-%02d-%02d', $m[3], $mes, $dia) : null;
     }
     return null;
+}
+
+// ¿Las fechas con "/" del archivo vienen día/mes o mes/día? Se decide con
+// las fechas que no dejan duda (un número mayor que 12 solo puede ser el
+// día): 26/11/2026 -> DMY; 11/26/2026 -> MDY. Si el archivo trae de las dos
+// clases, no se adivina: devuelve null (error). Si todas son dudosas (por
+// ejemplo 05/11/2026), se toma día/mes, el formato de Colombia.
+function detectar_formato_fechas(array $fechas): ?string {
+    $hay_dmy = false;
+    $hay_mdy = false;
+    foreach ($fechas as $f) {
+        if (preg_match('/^(\d{1,2})\/(\d{1,2})\/\d{4}$/', (string)$f, $m)) {
+            if ((int)$m[1] > 12) $hay_dmy = true;
+            if ((int)$m[2] > 12) $hay_mdy = true;
+        }
+    }
+    if ($hay_dmy && $hay_mdy) {
+        return null;
+    }
+    return $hay_mdy ? 'MDY' : 'DMY';
 }
 
 // ============================================================
@@ -77,6 +117,21 @@ function fecha_iso(string $f): ?string {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     erp_validar_csrf();   // SEC-08: token de la sesión + origen
     $respuesta = ['success' => false, 'message' => '', 'errors' => []];
+
+    // ---------- LISTA BLANCA (librería común erpadso/lib, paso 4) ----------
+    // Primero se valida el FORMATO de todo lo que llega y solo después se
+    // convierte con (int)/(float) o se manda a la base. Un campo vacío pasa
+    // aquí: lo obligatorio lo sigue validando cada acción más abajo.
+    // a) Datos que no digita el usuario (ocultos): aviso general.
+    $err_formato = erp_errores_formato([
+        'hid_id_pago' => ['numero', 'err-hid-pago', 'Pago no válido.'],
+    ]);
+    if ($err_formato) {
+        http_response_code(422);
+        $respuesta['message'] = reset($err_formato);
+        responder_json($respuesta);
+        exit;
+    }
 
     try {
         // ---------- VER DETALLE DE UN PAGO ----------
@@ -122,6 +177,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // ARCHIVOS DE INVERSIONES: igual, con $list_det_archivo_inversion; el
         // documento es el del inversor y fun_insert_pagos_inversion deja la
         // cuota PAGADA (2) o RECHAZADA (3) en tab_cuotas_inversion (Financiero).
+        //
+        // SEGURIDAD (tablas en tescxp_db.sql):
+        // - La respuesta DEBE traer la cuenta destino y el valor de cada línea.
+        // - Si la cuenta, el valor o el documento no coinciden con lo que tiene
+        //   el ERP, la línea NO se da por pagada: queda en
+        //   tab_inconsistencias_respuesta y se muestra como alerta roja.
+        // - La suma que respondió el banco por archivo no puede superar el
+        //   total de la "foto" tomada en la primera descarga.
+        // - Solo se acepta respuesta de archivos que ya se descargaron.
         if (isset($_POST['btn_importar'])) {
             $filas = json_decode($_POST['hid_filas_importar'] ?? '', true);
 
@@ -133,8 +197,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $aplicadas_tipo = ['proveedores' => 0, 'nomina' => 0, 'inversiones' => 0];   // para abrir la pestaña que corresponde
             $omitidas  = [];
             $detalles  = [];   // id_archivo_plano => líneas en el orden de la descarga
+            $inconsistencias = [];   // líneas con datos distintos a los del ERP (alerta roja)
+            $sumas_banco     = [];   // id_archivo_plano => suma de valores que respondió el banco
+            $fotos           = [];   // id_archivo_plano => foto de la primera descarga
 
-            $pdo->beginTransaction();
+            $stmt_inc   = $ins_inconsistencia_respuesta ?? null;
+            $stmt_total = $validar_total_respuesta ?? null;
+            if (!($stmt_inc instanceof PDOStatement) || !($stmt_total instanceof PDOStatement)) {
+                throw new Exception('Faltan las consultas de inconsistencias en prepare_tescxp.php.');
+            }
+
+            // TODO O NADA: si una sola línea tiene un problema, NO se aplica
+            // ningún pago (el usuario podría no darse cuenta de que faltó uno).
+            //   Paso 1. Se revisan TODAS las líneas sin escribir nada. Cada pago
+            //           válido se deja preparado en $acciones.
+            //   Paso 2. Las inconsistencias (alerta roja) se guardan en su propia
+            //           transacción: quedan registradas aunque no se aplique nada.
+            //   Paso 3. Si no hubo ningún problema, se aplican TODOS los pagos en
+            //           una sola transacción; si la base rechaza uno, rollBack de
+            //           todos.
+            // Orden de las fechas del archivo (día/mes o mes/día), una sola vez
+            $orden_fechas = detectar_formato_fechas(array_map(
+                fn($f) => limpiar_celda($f['fecha_pago'] ?? ''), $filas
+            ));
+            if ($orden_fechas === null) {
+                throw new Exception('Las fechas de pago del archivo mezclan día/mes/año y mes/día/año. '
+                    . 'Use un solo formato (mejor AAAA-MM-DD) y vuelva a importarlo.');
+            }
+
+            $acciones = [];   // pagos listos para aplicar en el paso 3
+            $vistas   = [];   // "archivo|línea" ya leídas (una línea repetida es un error)
+
+            // En el paso 1 la inconsistencia solo se anota; se guarda en el paso 2
+            $registrar_inconsistencia = function (string $id_archivo, int $num_linea, string $beneficiario, string $campo,
+                                                  string $val_banco, string $val_erp, string $estado) use (&$inconsistencias): void {
+                $inconsistencias[] = [
+                    'id_archivo_plano' => $id_archivo,
+                    'linea'            => $num_linea,
+                    'beneficiario'     => $beneficiario,
+                    'campo'            => $campo,
+                    'banco'            => $val_banco,
+                    'erp'              => $val_erp,
+                    'estado'           => $estado,
+                ];
+            };
+
 
             foreach ($filas as $f) {
                 $id_archivo = limpiar_celda($f['id_archivo_plano'] ?? '');
@@ -148,10 +255,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $etiqueta = "Archivo {$id_archivo} / línea {$consec}";
 
+                // Cuenta y valor son obligatorios: sin ellos no se puede comprobar
+                // que el banco pagó lo mismo que el ERP mandó a pagar.
+                if ($cuenta === '' || $valor === '') {
+                    $omitidas[] = "{$etiqueta}: la respuesta del banco no trae la cuenta destino o el valor; no se puede verificar el pago.";
+                    continue;
+                }
+
                 if (!ctype_digit($id_archivo) || !ctype_digit($consec) || (int)$consec < 1) {
                     $omitidas[] = "{$etiqueta}: ID de archivo o consecutivo no válido.";
                     continue;
                 }
+
+                // La misma línea dos veces en la respuesta: no se sabe cuál vale
+                $clave_vista = (int)$id_archivo . '|' . (int)$consec;
+                if (isset($vistas[$clave_vista])) {
+                    $omitidas[] = "{$etiqueta}: la línea aparece repetida en la respuesta del banco.";
+                    continue;
+                }
+                $vistas[$clave_vista] = true;
 
                 // 2 = APROBADO, 3 = RECHAZADO (1 = PENDIENTE no llega en una respuesta)
                 $estados = ['APROBADO' => 2, 'RECHAZADO' => 3];
@@ -166,10 +288,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $omitidas[] = "{$etiqueta}: falta el código de respuesta del banco o supera 10 caracteres.";
                     continue;
                 }
+                // Lista blanca (librería común): el código se guarda en el pago
+                if (!erp_texto_valido($id_codigo, 'sigla')) {
+                    $omitidas[] = "{$etiqueta}: " . erp_msg_lista_blanca('El código de respuesta', 'sigla');
+                    continue;
+                }
 
-                $fec_pago = $fec_txt === '' ? date('Y-m-d') : fecha_iso($fec_txt);
+                $fec_pago = $fec_txt === '' ? date('Y-m-d') : fecha_iso($fec_txt, $orden_fechas);
                 if ($fec_pago === null) {
-                    $omitidas[] = "{$etiqueta}: la fecha de pago '{$fec_txt}' no es válida (use AAAA-MM-DD).";
+                    $omitidas[] = "{$etiqueta}: la fecha de pago '{$fec_txt}' no es válida (use AAAA-MM-DD, DD/MM/AAAA o MM/DD/AAAA).";
                     continue;
                 }
 
@@ -193,6 +320,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $lineas = [];
                     }
                     $detalles[$id_archivo] = ['tipo' => $tipo, 'lineas' => $lineas];
+                    $fotos[$id_archivo]    = $enc_imp ? [
+                        'generado'  => es_verdadero($enc_imp['ind_generado']),
+                        'cant'      => $enc_imp['cant_lineas_gen'],
+                        'total'     => $enc_imp['val_total_gen'],
+                    ] : null;
                 }
                 $es_nomina    = $detalles[$id_archivo]['tipo'] === 'NOMINA';
                 $es_inversion = $detalles[$id_archivo]['tipo'] === 'INVERSION';
@@ -200,6 +332,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 if (empty($detalle)) {
                     $omitidas[] = "{$etiqueta}: el archivo plano {$id_archivo} no existe o no tiene pagos.";
+                    continue;
+                }
+
+                // Un archivo que nunca se descargó no pudo llegar al banco
+                if (empty($fotos[$id_archivo]['generado'])) {
+                    $omitidas[] = "{$etiqueta}: el archivo plano {$id_archivo} nunca se descargó; el banco no pudo haberlo recibido.";
                     continue;
                 }
 
@@ -221,17 +359,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $cuenta_linea = trim((string)$linea['cta_proveedor']);
                 }
 
-                // Control cruzado: la línea N del ERP debe ser el mismo pago que respondió el banco
-                if ($doc !== '' && $doc !== $doc_linea) {
-                    $omitidas[] = "{$etiqueta}: el documento {$doc} no coincide con el de esa línea ({$doc_linea}).";
-                    continue;
+                // Control cruzado: la línea N del ERP debe ser el mismo pago que
+                // respondió el banco. Si algo no coincide, puede que alguien haya
+                // modificado el archivo antes de subirlo: la línea NO se da por
+                // pagada y queda como INCONSISTENCIA (alerta roja), no como una
+                // simple fila omitida.
+                $beneficiario = (string)($linea['nom_empleado'] ?? $linea['nom_inversor'] ?? $linea['nom_tercero'] ?? '');
+                $valor_erp    = number_format((float)$linea['val_a_pagar'], 0, '', '');
+                // Lista blanca (librería común) en las celdas del banco: un dato con
+                // caracteres no permitidos también es INCONSISTENCIA (alerta roja),
+                // pero a la base de datos solo llega el aviso, no el texto tal cual.
+                $fmt_malo   = 'FORMATO NO VÁLIDO';
+                $cuenta_ok  = erp_texto_valido($cuenta, 'numero');
+                $valor_ok   = erp_texto_valido($valor, 'decimal') && is_numeric($valor);
+                $doc_ok     = erp_texto_valido($doc, 'documento');
+
+                if ($valor_ok) {
+                    $sumas_banco[$id_archivo] = ($sumas_banco[$id_archivo] ?? 0) + (float)$valor;
                 }
-                if ($cuenta !== '' && $cuenta !== $cuenta_linea) {
-                    $omitidas[] = "{$etiqueta}: la cuenta {$cuenta} no coincide con la de esa línea ({$cuenta_linea}).";
-                    continue;
+
+                $hay_inconsistencia = false;
+                if (!$cuenta_ok || $cuenta !== $cuenta_linea) {
+                    $registrar_inconsistencia($id_archivo, (int)$consec, $beneficiario, 'CUENTA', $cuenta_ok ? $cuenta : $fmt_malo, $cuenta_linea, $estado_txt);
+                    $hay_inconsistencia = true;
                 }
-                if ($valor !== '' && (!is_numeric($valor) || abs((float)$valor - (float)$linea['val_a_pagar']) > 0.5)) {
-                    $omitidas[] = "{$etiqueta}: el valor {$valor} no coincide con el de esa línea (" . number_format((float)$linea['val_a_pagar'], 0, '', '') . ").";
+                if (!$valor_ok || abs((float)$valor - (float)$linea['val_a_pagar']) > 0.5) {
+                    $registrar_inconsistencia($id_archivo, (int)$consec, $beneficiario, 'VALOR', $valor_ok ? $valor : $fmt_malo, $valor_erp, $estado_txt);
+                    $hay_inconsistencia = true;
+                }
+                if ($doc !== '' && (!$doc_ok || $doc !== $doc_linea)) {
+                    $registrar_inconsistencia($id_archivo, (int)$consec, $beneficiario, 'DOCUMENTO', $doc_ok ? $doc : $fmt_malo, $doc_linea, $estado_txt);
+                    $hay_inconsistencia = true;
+                }
+                if ($hay_inconsistencia) {
                     continue;
                 }
 
@@ -253,30 +413,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         continue;
                     }
 
-                    $pdo->exec('SAVEPOINT sp_fila');
-                    try {
-                        if ($previo) {
-                            $upd_estado_pago_nomina->execute([
-                                ':wid_pago_nomina' => (int)$previo['id_pago_nomina'],
-                                ':westado_pago'    => $estado_pago,
-                                ':wid_codigo'      => $id_codigo,
-                            ]);
-                        } else {
-                            $ins_pago_nomina->execute($clave_nom + [
-                                ':wfec_pago'    => $fec_pago,
-                                ':westado_pago' => $estado_pago,
-                                ':wid_codigo'   => $id_codigo,
-                            ]);
-                        }
-                        $pdo->exec('RELEASE SAVEPOINT sp_fila');
-                    } catch (Throwable $e) {
-                        $pdo->exec('ROLLBACK TO SAVEPOINT sp_fila');
-                        $omitidas[] = "{$etiqueta} (nómina de {$linea['nom_empleado']}): " . limpiar_error_pgsql($e->getMessage());
-                        continue;
-                    }
-
-                    $aplicadas++;
-                    $aplicadas_tipo['nomina']++;
+                    // Se aplica en el paso 3, solo si TODO está bien
+                    $acciones[] = [
+                        'tipo'     => 'nomina',
+                        'etiqueta' => "{$etiqueta} (nómina de {$linea['nom_empleado']})",
+                        'stmt'     => $previo ? $upd_estado_pago_nomina : $ins_pago_nomina,
+                        'params'   => $previo
+                            ? [':wid_pago_nomina' => (int)$previo['id_pago_nomina'], ':westado_pago' => $estado_pago, ':wid_codigo' => $id_codigo]
+                            : $clave_nom + [':wfec_pago' => $fec_pago, ':westado_pago' => $estado_pago, ':wid_codigo' => $id_codigo],
+                    ];
                     continue;
                 }
 
@@ -297,30 +442,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         continue;
                     }
 
-                    $pdo->exec('SAVEPOINT sp_fila');
-                    try {
-                        if ($previo) {
-                            $upd_estado_pago_inversion->execute([
-                                ':wid_pago_inversion' => (int)$previo['id_pago_inversion'],
-                                ':westado_pago'       => $estado_pago,
-                                ':wid_codigo'         => $id_codigo,
-                            ]);
-                        } else {
-                            $ins_pago_inversion->execute($clave_inv + [
-                                ':wfec_pago'    => $fec_pago,
-                                ':westado_pago' => $estado_pago,
-                                ':wid_codigo'   => $id_codigo,
-                            ]);
-                        }
-                        $pdo->exec('RELEASE SAVEPOINT sp_fila');
-                    } catch (Throwable $e) {
-                        $pdo->exec('ROLLBACK TO SAVEPOINT sp_fila');
-                        $omitidas[] = "{$etiqueta} (inversión {$linea['id_proyecto']} cuota {$linea['id_cuota']} de {$linea['nom_inversor']}): " . limpiar_error_pgsql($e->getMessage());
-                        continue;
-                    }
-
-                    $aplicadas++;
-                    $aplicadas_tipo['inversiones']++;
+                    // Se aplica en el paso 3, solo si TODO está bien
+                    $acciones[] = [
+                        'tipo'     => 'inversiones',
+                        'etiqueta' => "{$etiqueta} (inversión {$linea['id_proyecto']} cuota {$linea['id_cuota']} de {$linea['nom_inversor']})",
+                        'stmt'     => $previo ? $upd_estado_pago_inversion : $ins_pago_inversion,
+                        'params'   => $previo
+                            ? [':wid_pago_inversion' => (int)$previo['id_pago_inversion'], ':westado_pago' => $estado_pago, ':wid_codigo' => $id_codigo]
+                            : $clave_inv + [':wfec_pago' => $fec_pago, ':westado_pago' => $estado_pago, ':wid_codigo' => $id_codigo],
+                    ];
                     continue;
                 }
 
@@ -339,47 +469,101 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     continue;
                 }
 
-                // Cada fila en su propio SAVEPOINT: si la base la rechaza, solo se
-                // revierte esa fila y el motivo queda en "omitidas".
-                $pdo->exec('SAVEPOINT sp_fila');
-                try {
-                    if ($previo) {
-                        $upd_estado_pago_cxp->execute([
-                            ':wid_pago'     => (int)$previo['id_pago'],
-                            ':westado_pago' => $estado_pago,
-                            ':wid_codigo'   => $id_codigo,
-                        ]);
-                    } else {
-                        $ins_pago_cxp->execute([
+                // Se aplica en el paso 3, solo si TODO está bien
+                $acciones[] = [
+                    'tipo'     => 'proveedores',
+                    'etiqueta' => "{$etiqueta} (factura {$linea['id_factura']}, cuota {$linea['id_cuota']})",
+                    'stmt'     => $previo ? $upd_estado_pago_cxp : $ins_pago_cxp,
+                    'params'   => $previo
+                        ? [':wid_pago' => (int)$previo['id_pago'], ':westado_pago' => $estado_pago, ':wid_codigo' => $id_codigo]
+                        : [
                             ':wid_archivo_plano' => (int)$id_archivo,
                             ':wid_factura'       => (int)$linea['id_factura'],
                             ':wid_cuota'         => (int)$linea['id_cuota'],
                             ':wfec_pago'         => $fec_pago,
                             ':westado_pago'      => $estado_pago,
                             ':wid_codigo'        => $id_codigo,
-                        ]);
-                    }
-                    $pdo->exec('RELEASE SAVEPOINT sp_fila');
-                } catch (Throwable $e) {
-                    $pdo->exec('ROLLBACK TO SAVEPOINT sp_fila');
-                    $omitidas[] = "{$etiqueta} (factura {$linea['id_factura']}, cuota {$linea['id_cuota']}): "
-                                . limpiar_error_pgsql($e->getMessage());
-                    continue;
-                }
-
-                $aplicadas++;
-                $aplicadas_tipo['proveedores']++;
+                        ],
+                ];
             }
 
+            // ---------- PASO 2: GUARDAR LAS INCONSISTENCIAS ----------
+            // En su propia transacción, para que la alerta roja quede registrada
+            // aunque no se aplique ningún pago. Aquí también se compara la suma
+            // que respondió el banco con la "foto" (fun_validar_total_respuesta):
+            // si el banco respondió por más dinero, la función guarda la
+            // inconsistencia TOTAL.
+            $pdo->beginTransaction();
+            foreach ($inconsistencias as $inc) {
+                $stmt_inc->execute([
+                    ':wid_archivo_plano' => (int)$inc['id_archivo_plano'],
+                    ':wnum_linea'        => (int)$inc['linea'],
+                    ':wnom_beneficiario' => $inc['beneficiario'],
+                    ':wnom_campo'        => $inc['campo'],
+                    ':wval_banco'        => $inc['banco'],
+                    ':wval_erp'          => $inc['erp'],
+                    ':westado_respuesta' => $inc['estado'],
+                ]);
+            }
+            foreach ($sumas_banco as $id_arch => $suma) {
+                $stmt_total->execute([
+                    ':wid_archivo_plano' => (int)$id_arch,
+                    ':wsuma_banco'       => number_format($suma, 0, '.', ''),
+                ]);
+                if ($stmt_total->fetchColumn() !== false) {
+                    $inconsistencias[] = [
+                        'id_archivo_plano' => (string)$id_arch,
+                        'linea'            => 0,
+                        'beneficiario'     => '(todo el archivo)',
+                        'campo'            => 'TOTAL',
+                        'banco'            => number_format($suma, 0, '', ''),
+                        'erp'              => number_format((float)($fotos[$id_arch]['total'] ?? 0), 0, '', ''),
+                    ];
+                }
+            }
             $pdo->commit();
 
-            $respuesta['success']   = $aplicadas > 0;
-            $respuesta['aplicadas'] = $aplicadas;
-            $respuesta['aplicadas_tipo'] = $aplicadas_tipo;
-            $respuesta['omitidas']  = $omitidas;
-            $respuesta['message']   = $aplicadas > 0
-                ? "Se registraron {$aplicadas} pago(s) a partir de la respuesta del banco." . (count($omitidas) ? ' ' . count($omitidas) . ' fila(s) omitida(s).' : '')
-                : 'Ninguna fila se pudo aplicar.';
+            // ¿Algún problema? Entonces NO se aplica ningún pago
+            if (!empty($omitidas) || !empty($inconsistencias)) {
+                $respuesta['success']         = false;
+                $respuesta['aplicadas']       = 0;
+                $respuesta['omitidas']        = $omitidas;
+                $respuesta['inconsistencias'] = $inconsistencias;
+                $respuesta['message']         = 'No se aplicó ningún pago: la respuesta del banco tiene '
+                    . (count($omitidas) + count($inconsistencias)) . ' problema(s). Corríjalos y vuelva a importar el archivo completo.';
+                responder_json($respuesta);
+            }
+
+            if (empty($acciones)) {
+                throw new Exception('No se recibió ninguna fila para aplicar.');
+            }
+
+            // ---------- PASO 3: APLICAR TODOS LOS PAGOS ----------
+            // Una sola transacción: si la base rechaza un pago, rollBack de
+            // TODOS y se informa cuál falló.
+            $pdo->beginTransaction();
+            foreach ($acciones as $accion) {
+                try {
+                    $accion['stmt']->execute($accion['params']);
+                } catch (Throwable $e) {
+                    $pdo->rollBack();
+                    $respuesta['success']   = false;
+                    $respuesta['aplicadas'] = 0;
+                    $respuesta['omitidas']  = [$accion['etiqueta'] . ': ' . erp_limpiar_error_pg($e)];
+                    $respuesta['message']   = 'No se aplicó ningún pago: la base de datos rechazó una línea. Corríjala y vuelva a importar el archivo completo.';
+                    responder_json($respuesta);
+                }
+                $aplicadas++;
+                $aplicadas_tipo[$accion['tipo']]++;
+            }
+            $pdo->commit();
+
+            $respuesta['success']         = true;
+            $respuesta['aplicadas']       = $aplicadas;
+            $respuesta['aplicadas_tipo']  = $aplicadas_tipo;
+            $respuesta['omitidas']        = [];
+            $respuesta['inconsistencias'] = [];
+            $respuesta['message']         = "Se registraron los {$aplicadas} pago(s) de la respuesta del banco.";
             responder_json($respuesta);
         }
 
@@ -390,10 +574,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
             $pdo->rollBack();
         }
-        $mensaje = limpiar_error_pgsql($e->getMessage());
-        if (empty($mensaje)) {
-            $mensaje = $e->getMessage();
-        }
+        $mensaje = erp_limpiar_error_pg($e);   // librería común: mensaje claro, detalle técnico al log
         $respuesta['message'] = $mensaje;
         responder_json($respuesta);
     }
@@ -532,7 +713,7 @@ ob_start();
         <div class="filter-row">
             <div class="search-wrapper">
                 <span class="search-icon"><i class="fas fa-search"></i></span>
-                <input type="search" id="pago-search" class="search-input" maxlength="80" autocomplete="off" placeholder="Buscar por pago, factura, proveedor o código del banco...">
+                <input type="search" id="pago-search" class="search-input" maxlength="80" autocomplete="off" placeholder="Buscar por pago, factura, proveedor o código del banco..." data-texto="busqueda">
             </div>
             <div class="filter-toggle-group" role="group" aria-label="Estado" data-para="pago-filtro-estado">
                 <button type="button" class="filter-toggle active" data-valor="all" aria-pressed="true">Todos <span class="count" id="pag-cnt-all"></span></button>
@@ -563,7 +744,7 @@ ob_start();
                         <th>Factura / cuota</th>
                         <th>Archivo plano</th>
                         <th>Fecha de pago</th>
-                        <th class="text-right">Valor</th>
+                        <th class="text-center">Valor</th>
                         <th>Respuesta del banco</th>
                         <th>Estado</th>
                     </tr>
@@ -578,7 +759,7 @@ ob_start();
                         <th>Periodo</th>
                         <th>Archivo plano</th>
                         <th>Fecha de pago</th>
-                        <th class="text-right">Valor</th>
+                        <th class="text-center">Valor</th>
                         <th>Respuesta del banco</th>
                         <th>Estado</th>
                     </tr>
@@ -593,7 +774,7 @@ ob_start();
                         <th>Proyecto / cuota</th>
                         <th>Archivo plano</th>
                         <th>Fecha de pago</th>
-                        <th class="text-right">Valor</th>
+                        <th class="text-center">Valor</th>
                         <th>Respuesta del banco</th>
                         <th>Estado</th>
                     </tr>
@@ -604,60 +785,95 @@ ob_start();
     </div>
 </div>
 
-<!-- MODAL: IMPORTAR RESPUESTA DEL BANCO -->
+<!-- MODAL: IMPORTAR RESPUESTA DEL BANCO
+     (01-dic) Tamaño fijo: la tabla muestra 5 pagos por página. -->
+<!-- Lo que le importa a quien aplica: qué archivo cargó, cuántos pagos
+     quedan aprobados y rechazados (y por cuánto), qué filas tienen error y
+     el detalle por beneficiario. La explicación técnica de las columnas va
+     plegada al final ("¿Qué debe traer el archivo?"). Todo lo llena
+     pagos_tescxp.js (renderImportacion). -->
 <div id="modal-import" class="modal-overlay hidden">
-    <div class="modal-box">
+    <div class="modal-box imp-box">
         <div class="modal-header">
             <div>
                 <h3>Importar respuesta del banco</h3>
-                <p id="import-subtitle">Revise las filas antes de aplicarlas</p>
+                <p id="import-subtitle">Revise los pagos antes de aplicarlos</p>
             </div>
             <button type="button" class="modal-close" id="close-import-modal" aria-label="Cerrar"><i class="fas fa-times"></i></button>
         </div>
-        <div class="modal-body">
-            <form id="import-form" novalidate>
+        <div class="modal-body imp-body">
+            <form id="import-form" class="imp-form" novalidate>
                 <input type="hidden" name="btn_importar" value="1">
                 <input type="hidden" name="hid_filas_importar" id="hid-filas-importar" value="">
 
-                <p class="config-hint">
-                    <i class="fas fa-info-circle"></i>
-                    <span>El archivo debe traer <strong>ID Archivo Plano</strong>, <strong>Consecutivo</strong> (número de línea
-                    del pago en el archivo plano), <strong>Estado</strong> (APROBADO o RECHAZADO), <strong>Código Respuesta</strong>
-                    y <strong>Fecha Pago</strong>. Se verifica que documento, cuenta y valor coincidan con la línea del archivo plano.
-                    Si esa línea ya tiene respuesta, se omite.</span>
-                </p>
+                <!-- Archivo cargado. (01-dic) La ayuda «¿Qué debe traer el archivo?» va aquí y se
+                     abre como panel flotante: ya no empuja la ventana hacia abajo. -->
+                <div class="imp-archivo">
+                    <span class="imp-archivo-ico" aria-hidden="true"><i class="fas fa-file-csv"></i></span>
+                    <div class="imp-archivo-info">
+                        <small>Respuesta del banco</small>
+                        <b id="import-nombre-archivo">—</b>
+                    </div>
+                    <span class="imp-archivo-filas" id="import-total"></span>
+                    <details class="imp-ayuda">
+                        <summary><i class="fas fa-circle-question" aria-hidden="true"></i> ¿Qué debe traer el archivo?</summary>
+                        <p>Las columnas <strong>ID Archivo Plano</strong>, <strong>Consecutivo</strong> (número de línea del pago en el archivo plano),
+                        <strong>Estado</strong> (APROBADO o RECHAZADO), <strong>Código Respuesta</strong> y <strong>Fecha Pago</strong>.
+                        Se verifica que documento, cuenta y valor coincidan con la línea del archivo plano. Si esa línea ya tiene respuesta, se omite.</p>
+                    </details>
+                </div>
 
-                <div class="import-resumen" id="import-resumen">
-                    <div class="import-resumen-item ok">
-                        <span class="import-resumen-label">Por aplicar</span>
-                        <span class="import-resumen-valor" id="import-validas">0</span>
+                <!-- Resumen: aprobados, rechazados y errores -->
+                <div class="imp-resumen">
+                    <div class="imp-kpi ok">
+                        <span class="imp-kpi-ico" aria-hidden="true"><i class="fas fa-circle-check"></i></span>
+                        <div>
+                            <small>Aprobados</small>
+                            <b id="import-aprobados">0</b>
+                            <em id="import-aprobados-valor">$0</em>
+                        </div>
                     </div>
-                    <div class="import-resumen-item bad">
-                        <span class="import-resumen-label">Con errores</span>
-                        <span class="import-resumen-valor" id="import-invalidas">0</span>
+                    <div class="imp-kpi bad">
+                        <span class="imp-kpi-ico" aria-hidden="true"><i class="fas fa-circle-xmark"></i></span>
+                        <div>
+                            <small>Rechazados</small>
+                            <b id="import-rechazados">0</b>
+                            <em id="import-rechazados-valor">$0</em>
+                        </div>
                     </div>
-                    <div class="import-resumen-item">
-                        <span class="import-resumen-label">Filas leídas</span>
-                        <span class="import-resumen-valor" id="import-total">0</span>
+                    <div class="imp-kpi" id="import-kpi-errores">
+                        <span class="imp-kpi-ico" aria-hidden="true"><i class="fas fa-triangle-exclamation"></i></span>
+                        <div>
+                            <small>Con errores</small>
+                            <b id="import-invalidas">0</b>
+                            <em id="import-errores-txt">Todo el archivo es válido</em>
+                        </div>
                     </div>
                 </div>
 
-                <h4 class="detail-subheading"><i class="fas fa-list-check"></i> Filas del archivo</h4>
-                <div id="import-filas-list" class="import-list"></div>
+                <!-- Pagos del archivo: 5 por página (primero los que tienen error); paginador en el pie -->
+                <div id="import-filas-list" class="imp-tabla"></div>
             </form>
         </div>
         <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" id="cancel-import-modal">Cancelar</button>
-            <button type="button" id="import-btn-apply" class="btn btn-primary" disabled>
-                <i class="fas fa-check"></i> Aplicar pagos
-            </button>
+            <!-- (01-dic) Paginador de los pagos del archivo. Lo que va a pasar al aplicar
+                 («Se aplicarán N pagos…») ahora va en el subtítulo de la ventana. -->
+            <div class="cxpn-emp-pag-slot" id="imp-pag-slot"></div>
+            <div class="pg-footer-btns">
+                <button type="button" class="btn btn-secondary" id="cancel-import-modal">Cancelar</button>
+                <button type="button" id="import-btn-apply" class="btn btn-primary" disabled>
+                    <i class="fas fa-check"></i> <span id="import-btn-texto">Aplicar pagos</span>
+                </button>
+            </div>
         </div>
     </div>
 </div>
 
-<!-- MODAL: DETALLE DEL PAGO -->
+<!-- MODAL: DETALLE DEL PAGO
+     (01-dic) Franja con el estado (y el motivo si se rechazó), el beneficiario
+     con el valor y los datos en tarjetas. Alto fijo. Lo llena openDetailModal. -->
 <div id="modal-detail" class="modal-overlay hidden">
-    <div class="modal-box">
+    <div class="modal-box pg-det-box">
         <div class="modal-header">
             <div>
                 <h3 id="detail-title">Detalle del pago</h3>
@@ -670,6 +886,67 @@ ob_start();
         </div>
         <div class="modal-footer">
             <button type="button" class="btn btn-secondary" id="close-detail-btn">Cerrar</button>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: LA IMPORTACIÓN NO SE APLICÓ (todo o nada) -->
+<!-- Si una sola línea tiene un problema no se aplica ningún pago: aquí se
+     listan TODOS los problemas para corregirlos. Cada dato que no coincide
+     con el ERP va en una tarjeta "El banco dice / El ERP tiene" (quedan
+     registrados); los demás problemas, en una lista. Lo llena
+     pagos_tescxp.js (mostrarAlertaInconsistencias). -->
+<div id="modal-alerta-inc" class="modal-overlay hidden">
+    <div class="modal-box modal-box-lg inc-box" role="alertdialog" aria-modal="true"
+         aria-labelledby="inc-titulo" aria-describedby="inc-intro">
+        <div class="modal-header">
+            <div>
+                <h3 id="inc-titulo">No se aplicó ningún pago</h3>
+                <p>La importación se detuvo para proteger los pagos</p>
+            </div>
+        </div>
+        <div class="modal-body inc-body">
+            <!-- Qué pasó -->
+            <div class="inc-intro" id="inc-intro">
+                <span class="inc-intro-ico" aria-hidden="true"><i class="fas fa-ban"></i></span>
+                <div>
+                    <b>Ningún pago del archivo quedó aplicado</b>
+                    <span>Basta con que una línea tenga un problema para que no se aplique ninguno.
+                    Corrija lo que aparece abajo y vuelva a importar el archivo completo.</span>
+                </div>
+            </div>
+
+            <!-- (01-dic) Las dos clases de problema en pestañas, cada una paginada
+                 (4 datos o 6 problemas por página): la ventana mide siempre lo mismo -->
+            <div class="inc-tabs" role="tablist">
+                <button type="button" class="inc-tab activa" role="tab" data-inc-tab="datos" id="inc-tab-datos" aria-selected="true">
+                    <i class="fas fa-code-compare" aria-hidden="true"></i> Datos que no coinciden <span class="inc-tab-cnt" id="inc-cnt-datos">0</span>
+                </button>
+                <button type="button" class="inc-tab" role="tab" data-inc-tab="otros" id="inc-tab-otros" aria-selected="false">
+                    <i class="fas fa-list-ul" aria-hidden="true"></i> Otros problemas <span class="inc-tab-cnt" id="inc-cnt-otros">0</span>
+                </button>
+            </div>
+
+            <!-- Datos que no coinciden con el ERP -->
+            <section id="alerta-inc-bloque" class="inc-seccion" data-inc-panel="datos">
+                <div class="inc-aviso" title="Puede que alguien haya modificado el archivo plano antes de subirlo al banco. Avise al jefe de Tesorería. Estas diferencias quedaron registradas con su usuario, fecha y hora: puede consultarlas en Archivo plano, en el detalle del archivo.">
+                    <i class="fas fa-shield-halved" aria-hidden="true"></i>
+                    <p id="alerta-inc-resumen"><span id="alerta-inc-titulo">Datos que no coinciden con el ERP</span> · puede que alguien haya modificado el archivo plano antes de subirlo al banco. <strong>Avise al jefe de Tesorería.</strong></p>
+                </div>
+                <div class="inc-lista" id="alerta-inc-lista"></div>
+                <p class="inc-nota"><i class="fas fa-clock-rotate-left" aria-hidden="true"></i>
+                    Quedaron registradas con su usuario, fecha y hora: puede consultarlas en Archivo plano, en el detalle del archivo.</p>
+            </section>
+
+            <!-- Otros problemas (formato, líneas repetidas o ya respondidas…) -->
+            <section id="alerta-otros-bloque" class="inc-seccion" data-inc-panel="otros" hidden>
+                <p class="inc-otros-titulo" id="alerta-otros-titulo">Otros problemas</p>
+                <ul class="inc-otros" id="alerta-otros-lista"></ul>
+            </section>
+        </div>
+        <div class="modal-footer">
+            <div class="cxpn-emp-pag-slot" id="inc-pag-slot"></div>
+            <button type="button" class="btn btn-primary" id="alerta-inc-btn-ok"><i class="fas fa-check"></i> Entendido</button>
         </div>
     </div>
 </div>

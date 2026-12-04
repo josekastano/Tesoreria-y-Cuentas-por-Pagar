@@ -634,11 +634,18 @@ function closeDayModal() {
 // ============================================================
 function updateSeleccionCuotas() {
     const checkboxes = document.querySelectorAll('.cuota-checkbox:checked');
+    const nominas    = document.querySelectorAll('.nomina-checkbox:checked');   // (cxp-nomina 30-nov)
     const claves = Array.from(checkboxes).map(cb => cb.value);
-    const total  = Array.from(checkboxes).reduce((sum, cb) => sum + parseFloat(cb.dataset.valor || '0'), 0);
+    const total  = [...checkboxes, ...nominas].reduce((sum, cb) => sum + parseFloat(cb.dataset.valor || '0'), 0);
 
     setVal('hid-cuotas-seleccionadas', claves.join(','));
+    setVal('hid-nominas-seleccionadas', Array.from(nominas).map(cb => cb.value).join(','));
     setText('crono-total-seleccionado', formatCurrency(total));
+
+    // (01-dic) Contadores de las pestañas y casilla «todas» del encabezado
+    setText('picker-cnt-cuotas', `${checkboxes.length} de ${document.querySelectorAll('.cuota-checkbox').length}`);
+    setText('picker-cnt-nominas', `${nominas.length} de ${document.querySelectorAll('.nomina-checkbox').length}`);
+    ['cuotas', 'nominas'].forEach(pintarCasillaTodas);
 }
 
 // ============================================================
@@ -665,9 +672,20 @@ function marcarCuotasPorFecha() {
         if (antes) venceAntes++;
     });
 
-    setText('cuotas-vencen-antes-info', venceAntes
-        ? `${venceAntes} cuota(s) vencen antes del ${formatDate(fecha)}. Puede incluirlas, pero se le pedirá confirmación al guardar.`
-        : '');
+    // (01-dic) El aviso ahora es el filtro «Vencen antes del pago (N)»
+    setText('picker-cnt-vence', venceAntes);
+    const chip = document.querySelector('.picker-chip[data-filtro="vence-antes"]');
+    if (chip) {
+        chip.disabled = !fecha;
+        chip.classList.toggle('hay', venceAntes > 0);
+        chip.title = !fecha
+            ? 'Elija primero la fecha de programación'
+            : (venceAntes
+                ? `${venceAntes} cuota(s) vencen antes del ${formatDate(fecha)}. Puede incluirlas, pero se le pedirá confirmación al guardar.`
+                : `Ninguna cuota vence antes del ${formatDate(fecha)}.`);
+    }
+    if (!fecha && picker.cuotas.filtro === 'vence-antes') cambiarFiltroPicker('cuotas', 'todas');
+    else renderPicker('cuotas');
 }
 
 // Cuotas seleccionadas que vencen antes de la fecha programada
@@ -685,25 +703,227 @@ function getCuotasSeleccionadasVencidas() {
 }
 
 // ============================================================
-// 3.2 MODAL: CONFIRMAR CUOTAS QUE VENCEN ANTES DE LA FECHA
+// 3.0 (01-dic) PAGINADOR DE LAS VENTANAS
+// Igual al de Cuentas por pagar (estilos comunes en tcx_modales.css):
+// con más de 7 páginas siempre muestra 7 espacios y el texto reserva el
+// ancho de su versión más larga, así las flechas y los números no se mueven.
 // ============================================================
+function paginasVisiblesModal(actual, total) {
+    if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+    if (actual <= 4)         return [1, 2, 3, 4, 5, '…', total];
+    if (actual >= total - 3) return [1, '…', total - 4, total - 3, total - 2, total - 1, total];
+    return [1, '…', actual - 1, actual, actual + 1, '…', total];
+}
+
+function htmlPaginadorModal({ actual, paginas, ini, cantidad, total, nombre, attr, aria }) {
+    if (paginas <= 1) return '';
+    const texto  = `${ini + 1}–${ini + cantidad} de ${total} ${nombre}`;
+    const medida = `${total}–${total} de ${total} ${nombre}`;
+    return `
+        <nav class="cxpn-emp-pag" aria-label="${aria}">
+            <span class="cxpn-emp-pag-info"><span class="pag-medida" aria-hidden="true">${medida}</span><span>${texto}</span></span>
+            <div class="cxpn-emp-pag-btns">
+                <button type="button" class="cxpn-emp-pag-btn" ${attr}="${actual - 1}" ${actual === 1 ? 'disabled' : ''} aria-label="Página anterior"><i class="fas fa-chevron-left"></i></button>
+                ${paginasVisiblesModal(actual, paginas).map(p => p === '…'
+                    ? '<span class="cxpn-emp-pag-sep" aria-hidden="true">…</span>'
+                    : `<button type="button" class="cxpn-emp-pag-btn${p === actual ? ' activa' : ''}" ${attr}="${p}" ${p === actual ? 'aria-current="page"' : ''}>${p}</button>`
+                ).join('')}
+                <button type="button" class="cxpn-emp-pag-btn" ${attr}="${actual + 1}" ${actual === paginas ? 'disabled' : ''} aria-label="Página siguiente"><i class="fas fa-chevron-right"></i></button>
+            </div>
+        </nav>`;
+}
+
+// ============================================================
+// 3.0.1 (01-dic) NUEVO CRONOGRAMA: PESTAÑAS, FILTROS Y PAGINACIÓN
+// ------------------------------------------------------------
+// Todas las filas (con su casilla) siguen en la página; aquí solo se
+// ocultan las que no van en la página o no coinciden con el filtro. Así la
+// selección se conserva al cambiar de página o de filtro, y lo que se envía
+// al servidor (hid-cuotas-seleccionadas / hid-nominas-seleccionadas) no cambia.
+// ============================================================
+const PICKER_POR_PAGINA = 5;
+const picker = {
+    activo:  'cuotas',
+    cuotas:  { pagina: 1, filtro: 'todas', q: '' },
+    nominas: { pagina: 1, filtro: 'todas', q: '' },
+};
+const PICKER_NOMBRE = { cuotas: 'cuotas', nominas: 'nóminas' };
+
+const normPicker = t => String(t ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+
+function listaPicker(nombre) {
+    return document.querySelector(`.cuota-picker-list[data-picker="${nombre}"]`);
+}
+
+// Filas (sin el encabezado) que coinciden con la búsqueda y el filtro
+function filasFiltradas(nombre) {
+    const lista = listaPicker(nombre);
+    if (!lista) return [];
+    const st = picker[nombre];
+    const q  = normPicker(st.q);
+    return [...lista.querySelectorAll('label.cuota-picker-row')].filter(row => {
+        if (q && !normPicker(row.dataset.buscar).includes(q)) return false;
+        const cb = row.querySelector('input[type="checkbox"]');
+        switch (st.filtro) {
+            case 'seleccionadas': return cb?.checked;
+            case 'vence-antes':   return row.classList.contains('vence-antes');
+            case 'rechazadas':    return row.dataset.rechazada === '1';
+            case 'reenvios':      return row.dataset.reenvio === '1';
+            default:              return true;
+        }
+    });
+}
+
+function renderPicker(nombre) {
+    const lista = listaPicker(nombre);
+    if (!lista) return;
+    const st      = picker[nombre];
+    const todas   = [...lista.querySelectorAll('label.cuota-picker-row')];
+    const visibles = filasFiltradas(nombre);
+    const paginas = Math.max(1, Math.ceil(visibles.length / PICKER_POR_PAGINA));
+    st.pagina     = Math.min(Math.max(1, st.pagina), paginas);
+    const ini     = (st.pagina - 1) * PICKER_POR_PAGINA;
+    const pagina  = visibles.slice(ini, ini + PICKER_POR_PAGINA);
+
+    todas.forEach(row => { row.hidden = !pagina.includes(row); });
+
+    // Filas vacías hasta 5 (la lista no cambia de alto) y mensaje si no hay resultados
+    lista.querySelectorAll('.picker-relleno, .picker-vacio').forEach(el => el.remove());
+    if (todas.length) {
+        if (!visibles.length) {
+            lista.insertAdjacentHTML('beforeend', '<p class="picker-vacio">Ninguna coincide con la búsqueda o el filtro.</p>');
+        } else {
+            lista.insertAdjacentHTML('beforeend',
+                '<div class="cuota-picker-row picker-relleno" aria-hidden="true"></div>'.repeat(PICKER_POR_PAGINA - pagina.length));
+        }
+    }
+
+    pintarCasillaTodas(nombre);
+    if (picker.activo === nombre) {
+        const slot = document.getElementById('picker-pag-slot');
+        if (slot) slot.innerHTML = htmlPaginadorModal({
+            actual: st.pagina, paginas, ini, cantidad: pagina.length, total: visibles.length,
+            nombre: PICKER_NOMBRE[nombre], attr: 'data-picker-pag', aria: `Páginas de ${PICKER_NOMBRE[nombre]}`,
+        });
+    }
+}
+
+// Casilla del encabezado: marcada si todas las filtradas lo están; a medias si solo algunas
+function pintarCasillaTodas(nombre) {
+    const casilla = document.querySelector(`.picker-todas[data-picker="${nombre}"]`);
+    if (!casilla) return;
+    const cbs = filasFiltradas(nombre).map(r => r.querySelector('input[type="checkbox"]'));
+    const marcadas = cbs.filter(cb => cb.checked).length;
+    casilla.checked       = cbs.length > 0 && marcadas === cbs.length;
+    casilla.indeterminate = marcadas > 0 && marcadas < cbs.length;
+    casilla.disabled      = cbs.length === 0;
+}
+
+function seleccionarTodasPicker(nombre, marcar) {
+    filasFiltradas(nombre).forEach(row => {
+        const cb = row.querySelector('input[type="checkbox"]');
+        if (cb) cb.checked = marcar;
+    });
+    updateSeleccionCuotas();
+    renderPicker(nombre);
+}
+
+function cambiarFiltroPicker(nombre, filtro) {
+    picker[nombre].filtro = filtro;
+    picker[nombre].pagina = 1;
+    document.querySelectorAll(`.picker-chip[data-picker="${nombre}"]`).forEach(b =>
+        b.classList.toggle('activa', b.dataset.filtro === filtro));
+    renderPicker(nombre);
+}
+
+function cambiarPestanaPicker(nombre) {
+    picker.activo = nombre;
+    document.querySelectorAll('.picker-tab').forEach(t => {
+        const activa = t.dataset.picker === nombre;
+        t.classList.toggle('activa', activa);
+        t.setAttribute('aria-selected', activa ? 'true' : 'false');
+    });
+    document.querySelectorAll('.picker-panel').forEach(p => { p.hidden = p.dataset.picker !== nombre; });
+    renderPicker(nombre);
+}
+
+function reiniciarPicker() {
+    ['cuotas', 'nominas'].forEach(nombre => {
+        picker[nombre].pagina = 1;
+        picker[nombre].q = '';
+        const input = document.querySelector(`.picker-buscar-input[data-picker="${nombre}"]`);
+        if (input) input.value = '';
+        cambiarFiltroPicker(nombre, 'todas');
+    });
+    cambiarPestanaPicker('cuotas');
+}
+
+function initPicker() {
+    document.querySelectorAll('.picker-tab').forEach(t =>
+        t.addEventListener('click', () => cambiarPestanaPicker(t.dataset.picker)));
+    document.querySelectorAll('.picker-chip').forEach(b =>
+        b.addEventListener('click', () => { if (!b.disabled) cambiarFiltroPicker(b.dataset.picker, b.dataset.filtro); }));
+    document.querySelectorAll('.picker-buscar-input').forEach(input =>
+        input.addEventListener('input', () => {
+            picker[input.dataset.picker].q = input.value;
+            picker[input.dataset.picker].pagina = 1;
+            renderPicker(input.dataset.picker);
+        }));
+    document.querySelectorAll('.picker-todas').forEach(c =>
+        c.addEventListener('change', () => seleccionarTodasPicker(c.dataset.picker, c.checked)));
+    document.getElementById('picker-pag-slot')?.addEventListener('click', e => {
+        const btn = e.target.closest('[data-picker-pag]');
+        if (!btn || btn.disabled) return;
+        picker[picker.activo].pagina = parseInt(btn.dataset.pickerPag, 10) || 1;
+        renderPicker(picker.activo);
+    });
+}
+
+// ============================================================
+// 3.2 MODAL: CONFIRMAR CUOTAS QUE VENCEN ANTES DE LA FECHA
+// (01-dic) Lista de alto fijo, 4 por página, con el mismo paginador
+// ============================================================
+const VENCIDAS_POR_PAGINA = 4;
+let vencidasActual = [];
+let vencidasPagina = 1;
+
+function renderVencidas() {
+    const lista = document.getElementById('confirm-vencidas-list');
+    if (!lista) return;
+    const total   = vencidasActual.length;
+    const paginas = Math.max(1, Math.ceil(total / VENCIDAS_POR_PAGINA));
+    vencidasPagina = Math.min(Math.max(1, vencidasPagina), paginas);
+    const ini    = (vencidasPagina - 1) * VENCIDAS_POR_PAGINA;
+    const pagina = vencidasActual.slice(ini, ini + VENCIDAS_POR_PAGINA);
+
+    lista.innerHTML = pagina.map(v => `
+        <li>
+            <span class="cv-principal">
+                <strong>Factura #${escapeHtml(v.idFactura)} · Cuota ${escapeHtml(v.idCuota)}</strong>
+                <small title="${escapeHtml(v.proveedor)}">${escapeHtml(v.proveedor)} · ${formatCurrency(v.valor)}</small>
+            </span>
+            <span class="cv-vence">Vence ${formatDate(v.vence)}</span>
+        </li>
+    `).join('') + '<li class="cv-vacia" aria-hidden="true"></li>'.repeat(VENCIDAS_POR_PAGINA - pagina.length);
+
+    const slot = document.getElementById('confirm-vencidas-pag');
+    if (slot) slot.innerHTML = htmlPaginadorModal({
+        actual: vencidasPagina, paginas, ini, cantidad: pagina.length, total,
+        nombre: 'cuotas', attr: 'data-vencidas-pag', aria: 'Páginas de cuotas que vencen antes',
+    });
+}
+
 function confirmarCuotasVencidas(vencidas) {
     const fecha = val('new-fec-prog');
     setText('confirm-vencidas-body',
         `Está incluyendo ${vencidas.length} cuota(s) que vencen antes de la fecha de pago programada (${formatDate(fecha)}):`);
 
-    const lista = document.getElementById('confirm-vencidas-list');
-    if (lista) {
-        lista.innerHTML = vencidas.map(v => `
-            <li>
-                <span class="cv-principal">
-                    <strong>Factura #${escapeHtml(v.idFactura)} · Cuota ${escapeHtml(v.idCuota)}</strong>
-                    <small>${escapeHtml(v.proveedor)} · ${formatCurrency(v.valor)}</small>
-                </span>
-                <span class="cv-vence">Vence ${formatDate(v.vence)}</span>
-            </li>
-        `).join('');
-    }
+    vencidasActual = vencidas;
+    vencidasPagina = 1;
+    renderVencidas();
+    const suma = vencidas.reduce((t, v) => t + (parseFloat(v.valor) || 0), 0);
+    setText('confirm-vencidas-total-txt', `Total de ${vencidas.length === 1 ? 'la cuota' : `las ${vencidas.length} cuotas`}`);
+    setText('confirm-vencidas-total', formatCurrency(suma));
 
     show('modal-confirm-vencidas');
 }
@@ -720,8 +940,10 @@ function openNewModal() {
     setVal('new-nom-crono', '');
     setVal('new-fec-prog', '');
     setVal('hid-cuotas-seleccionadas', '');
+    setVal('hid-nominas-seleccionadas', '');
     pintarCampoFecha('new-fec-prog');
-    document.querySelectorAll('.cuota-checkbox').forEach(cb => { cb.checked = false; });
+    document.querySelectorAll('.cuota-checkbox, .nomina-checkbox').forEach(cb => { cb.checked = false; });
+    reiniciarPicker();
     updateSeleccionCuotas();
     marcarCuotasPorFecha();
     show('modal-new-crono');
@@ -803,91 +1025,353 @@ function estadoCuota(d) {
     return ESTADOS_CUOTA[d.estado_cuota] || ESTADOS_CUOTA.SIN_ENVIAR;
 }
 
+// "Pagada" → "pagadas" cuando son varias (primera palabra: Pagada, Rechazada,
+// Pendiente, Enviada…; "Sin enviar", "Con rechazos", "En archivo plano" no cambian)
+function textoEstadoPlural(texto, n) {
+    const t = texto.toLowerCase();
+    if (n === 1) return t;
+    const [primera, ...resto] = t.split(' ');
+    return /[ae]$/.test(primera) && !['sin', 'con', 'en'].includes(primera)
+        ? [primera + 's', ...resto].join(' ')
+        : t;
+}
+
+// Resumen de estados: "3 pagadas · 1 rechazada" (chips)
 function renderResumenCuotas(detalle) {
     const cuenta = {};
     detalle.forEach(d => { cuenta[d.estado_cuota] = (cuenta[d.estado_cuota] || 0) + 1; });
-
-    const chips = ['PAGADA', 'RECHAZADA', 'PENDIENTE', 'EN_ARCHIVO', 'SIN_ENVIAR']
+    return ['PAGADA', 'RECHAZADA', 'PENDIENTE', 'EN_ARCHIVO', 'SIN_ENVIAR']
         .filter(k => cuenta[k])
         .map(k => {
             const e = ESTADOS_CUOTA[k];
-            return `<span class="cuota-estado ${e.clase}"><i class="fas ${e.icono}"></i> ${cuenta[k]} ${e.texto.toLowerCase()}</span>`;
+            return `<span class="cuota-estado ${e.clase}"><i class="fas ${e.icono}"></i> ${cuenta[k]} ${textoEstadoPlural(e.texto, cuenta[k])}</span>`;
         }).join('');
-
-    return `<div class="cuotas-resumen">${chips}</div>`;
 }
 
+// (01-dic) Fila de una cuota en la lista del detalle:
+//   Pago (proveedor + factura/cuota) · Vence · Estado (+ respuesta del banco) · Valor · quitar
 function renderCuotaDetalle(d, crono, pagado) {
     const e = estadoCuota(d);
 
-    // Datos de la respuesta del banco bajo el nombre del proveedor
-    let respuesta = '';
+    // Respuesta del banco debajo del estado (una línea; completa al pasar el mouse)
+    let nota = '';
     if (d.estado_cuota === 'RECHAZADA') {
-        respuesta = `<span class="cuota-motivo rechazo">
-                <i class="fas fa-circle-exclamation"></i>
-                ${escapeHtml(d.des_motivo || 'Sin motivo registrado')}${d.id_codigo ? ' (' + escapeHtml(d.id_codigo) + ')' : ''}
-                · Archivo #${escapeHtml(d.id_archivo_plano)}${d.fec_pago ? ' · ' + formatDate(d.fec_pago) : ''}
-            </span>`;
+        nota = `${d.des_motivo || 'Sin motivo registrado'}${d.id_codigo ? ' (' + d.id_codigo + ')' : ''} · Archivo #${d.id_archivo_plano}${d.fec_pago ? ' · ' + formatDate(d.fec_pago) : ''}`;
     } else if (d.estado_cuota === 'PAGADA' && d.id_pago) {
-        respuesta = `<span class="cuota-motivo">Archivo #${escapeHtml(d.id_archivo_plano)}${d.fec_pago ? ' · pagada el ' + formatDate(d.fec_pago) : ''}</span>`;
+        nota = `Archivo #${d.id_archivo_plano}${d.fec_pago ? ' · pagada el ' + formatDate(d.fec_pago) : ''}`;
+    } else if (d.id_archivo_plano) {
+        nota = `Archivo #${d.id_archivo_plano}`;
     }
 
     // Solo se puede quitar una cuota que todavía no ha ido al banco
     const puedeEliminar = !pagado && d.estado_cuota === 'SIN_ENVIAR';
     const accion = puedeEliminar
         ? `<button type="button" class="btn-icon-sm reject btn-del-detalle"
-                data-cronograma="${crono.id_cronograma}"
-                data-factura="${d.id_factura}"
-                data-cuota="${d.id_cuota}"
-                title="Eliminar cuota del cronograma" aria-label="Quitar la cuota ${d.id_cuota} de la factura ${d.id_factura}">
+                data-cronograma="${escapeHtml(crono.id_cronograma)}" data-factura="${escapeHtml(d.id_factura)}" data-cuota="${escapeHtml(d.id_cuota)}"
+                title="Quitar la cuota del cronograma" aria-label="Quitar la cuota ${escapeHtml(d.id_cuota)} de la factura ${escapeHtml(d.id_factura)}">
                 <i class="fas fa-trash"></i>
            </button>`
         : '<span></span>';
 
     return `
-        <div class="cuota-row estado-${e.clase}">
-            <span class="cuota-num">
-                ${escapeHtml(d.nom_tercero)}<br>
-                <small class="cuota-sub">Factura #${d.id_factura}, Cuota ${d.id_cuota} · Vence ${formatDate(d.fec_vencimiento)}</small>
-                ${respuesta}
-            </span>
-            <span class="cuota-estado ${e.clase}"><i class="fas ${e.icono}"></i> ${e.texto}</span>
-            <span class="cuota-valor">${formatCurrency(d.val_a_pagar)}</span>
+        <div class="cd-fila${d.estado_cuota === 'RECHAZADA' ? ' rechazada' : ''}">
+            <span><b title="${escapeHtml(d.nom_tercero)}">${escapeHtml(d.nom_tercero)}</b><small>Factura #${escapeHtml(d.id_factura)} · Cuota ${escapeHtml(d.id_cuota)}</small></span>
+            <span><b>${formatDate(d.fec_vencimiento)}</b></span>
+            <span><span class="cuota-estado ${e.clase}"><i class="fas ${e.icono}"></i> ${e.texto}</span>${nota ? `<small class="${d.estado_cuota === 'RECHAZADA' ? 'rechazo' : ''}" title="${escapeHtml(nota)}">${escapeHtml(nota)}</small>` : ''}</span>
+            <span class="cd-valor">${formatCurrency(d.val_a_pagar)}</span>
             ${accion}
         </div>`;
 }
 
+// ---- Nóminas del cronograma (cxp-nomina 30-nov) ----
+// estado = fun_estado_cxp_nomina. Solo una nómina PROGRAMADA (sin archivo
+// plano) se puede quitar del cronograma.
+const ESTADOS_NOMINA_CRONO = {
+    PROGRAMADA:   { texto: 'Sin archivo plano',  clase: 'sin-enviar', icono: 'fa-circle' },
+    EN_ARCHIVO:   { texto: 'En archivo plano',   clase: 'pendiente',  icono: 'fa-file-csv' },
+    EN_BANCO:     { texto: 'Enviada al banco',   clase: 'en-archivo', icono: 'fa-paper-plane' },
+    PAGADA:       { texto: 'Pagada',             clase: 'pagada',     icono: 'fa-circle-check' },
+    CON_RECHAZOS: { texto: 'Con rechazos',       clase: 'rechazada',  icono: 'fa-circle-xmark' },
+};
+const MESES_CORTO_NOM = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+const periodoNomina = n => `${MESES_CORTO_NOM[Number(n.mes_nomina) - 1] || n.mes_nomina} ${n.ano_nomina} · ${Number(n.val_periodo) === 1 ? '1.ª' : '2.ª'} quincena`;
+
+// (01-dic) Fila de una nómina: Nómina (nombre + periodo) · Empleados · Estado · Valor · quitar
+function renderNominaDetalle(n, crono, pagado) {
+    const e = ESTADOS_NOMINA_CRONO[n.estado] || ESTADOS_NOMINA_CRONO.PROGRAMADA;
+    const cant = Number(n.cant_empleados) || 0;
+    const apr = Number(n.cant_aprobados) || 0, rec = Number(n.cant_rechazados) || 0;
+    let nota = '';
+    if (apr + rec > 0) nota = `${apr} pagado${apr === 1 ? '' : 's'}${rec ? ` · ${rec} rechazado${rec === 1 ? '' : 's'}` : ''}`;
+    if (n.estado === 'CON_RECHAZOS') nota += ' · Gestión Humana corrige y reenvía a los rechazados';
+
+    const puedeQuitar = !pagado && n.estado === 'PROGRAMADA';
+    const accion = puedeQuitar
+        ? `<button type="button" class="btn-icon-sm reject btn-del-nomina"
+                data-cronograma="${escapeHtml(crono.id_cronograma)}" data-nomina="${escapeHtml(n.id_cxp_nomina)}" data-nombre="${escapeHtml(n.nom_cxp_nomina)}"
+                title="Quitar la nómina del cronograma" aria-label="Quitar la nómina ${escapeHtml(n.nom_cxp_nomina)} del cronograma">
+                <i class="fas fa-trash"></i>
+           </button>`
+        : '<span></span>';
+
+    return `
+        <div class="cd-fila${n.estado === 'CON_RECHAZOS' ? ' rechazada' : ''}">
+            <span><b title="${escapeHtml(n.nom_cxp_nomina)}">${escapeHtml(n.nom_cxp_nomina)}</b><small>${escapeHtml(periodoNomina(n))}</small></span>
+            <span><b>${cant} empleado${cant === 1 ? '' : 's'}</b>${n.id_archivo_plano ? `<small>Archivo #${escapeHtml(n.id_archivo_plano)}</small>` : ''}</span>
+            <span><span class="cuota-estado ${e.clase}"><i class="fas ${e.icono}"></i> ${e.texto}</span>${nota ? `<small class="${rec ? 'rechazo' : ''}" title="${escapeHtml(nota)}">${escapeHtml(nota)}</small>` : ''}</span>
+            <span class="cd-valor">${formatCurrency(n.val_a_pagar)}</span>
+            ${accion}
+        </div>`;
+}
+
+// ============================================================
+// 5.0 (01-dic) DETALLE: PESTAÑAS, LISTA PAGINADA Y BARRA
+// ------------------------------------------------------------
+// La ventana mide siempre lo mismo: 4 filas por página (con filas vacías al
+// final), el resumen o «Agregar nómina» en una barra de alto fijo y el
+// paginador en el pie. Las acciones (quitar cuota / nómina) se escuchan en
+// la lista (delegación), así sirven en cualquier página.
+// ============================================================
+const CD_POR_PAGINA = 4;
+const cd = {
+    crono: null, pagado: false, tab: 'cuotas',
+    pagina: { cuotas: 1, nominas: 1 },
+    detalle: [], nominas: [], disponibles: [],
+    estado: 'cargando',          // 'cargando' | 'ok' | 'error'
+};
+
+function cdRenderTabs() {
+    setText('cd-cnt-cuotas', cd.estado === 'ok' ? cd.detalle.length : '…');
+    setText('cd-cnt-nominas', cd.estado === 'ok' ? cd.nominas.length : '…');
+    document.querySelectorAll('.cd-tab').forEach(t => {
+        const activa = t.dataset.cdTab === cd.tab;
+        t.classList.toggle('activa', activa);
+        t.setAttribute('aria-selected', activa ? 'true' : 'false');
+    });
+}
+
+// Barra de la pestaña: resumen de estados (cuotas o nóminas) o «Agregar nómina»
+function cdRenderBarra() {
+    const resumen = document.getElementById('cd-resumen');
+    const form    = document.getElementById('agregar-nomina-form');
+    const puedeAgregar = cd.estado === 'ok' && cd.tab === 'nominas' && !cd.pagado && cd.disponibles.length > 0;
+
+    if (form) {
+        form.hidden = !puedeAgregar;
+        setVal('agregar-nomina-crono', cd.crono?.id_cronograma ?? '');
+        const sel = document.getElementById('agregar-nomina-sel');
+        if (sel && puedeAgregar) {
+            sel.innerHTML = cd.disponibles.map(n => `<option value="${escapeHtml(n.id_cxp_nomina)}">${escapeHtml(n.nom_cxp_nomina)} — ${escapeHtml(periodoNomina(n))} — ${escapeHtml(n.cant_empleados)} empl. — ${formatCurrency(n.val_total)}</option>`).join('');
+        }
+    }
+    if (!resumen) return;
+    resumen.hidden = puedeAgregar;
+    if (cd.estado !== 'ok') { resumen.innerHTML = ''; return; }
+    if (cd.tab === 'cuotas') {
+        resumen.innerHTML = renderResumenCuotas(cd.detalle);
+    } else {
+        const cuenta = {};
+        cd.nominas.forEach(n => { cuenta[n.estado] = (cuenta[n.estado] || 0) + 1; });
+        resumen.innerHTML = Object.keys(ESTADOS_NOMINA_CRONO).filter(k => cuenta[k]).map(k => {
+            const e = ESTADOS_NOMINA_CRONO[k];
+            return `<span class="cuota-estado ${e.clase}"><i class="fas ${e.icono}"></i> ${cuenta[k]} ${textoEstadoPlural(e.texto, cuenta[k])}</span>`;
+        }).join('');
+    }
+}
+
+function cdRenderLista() {
+    const lista = document.getElementById('detalle-cuotas-list');
+    const slot  = document.getElementById('cd-pag-slot');
+    if (!lista) return;
+    if (slot) slot.innerHTML = '';
+
+    if (cd.estado === 'cargando') {
+        lista.innerHTML = '<div class="empty-state"><i class="fas fa-spinner fa-spin"></i><p>Cargando...</p></div>';
+        return;
+    }
+    if (cd.estado === 'error') {
+        lista.innerHTML = '<p class="tcx-lista-msg error">Error al cargar el detalle.</p>';
+        return;
+    }
+
+    const esCuotas = cd.tab === 'cuotas';
+    const filas    = esCuotas ? cd.detalle : cd.nominas;
+    if (!filas.length) {
+        lista.innerHTML = `<p class="tcx-lista-msg">${esCuotas
+            ? 'Este cronograma no tiene cuotas de facturas.'
+            : (!cd.pagado && cd.disponibles.length ? 'Este cronograma no tiene nóminas. Puede agregar una con «Agregar nómina».' : 'Este cronograma no tiene nóminas.')}</p>`;
+        return;
+    }
+
+    const paginas = Math.max(1, Math.ceil(filas.length / CD_POR_PAGINA));
+    cd.pagina[cd.tab] = Math.min(Math.max(1, cd.pagina[cd.tab]), paginas);
+    const ini    = (cd.pagina[cd.tab] - 1) * CD_POR_PAGINA;
+    const pagina = filas.slice(ini, ini + CD_POR_PAGINA);
+
+    lista.innerHTML = `
+        <div class="cd-fila cd-cab" aria-hidden="true">
+            ${esCuotas
+                ? '<span>Pago</span><span>Vence</span><span>Estado</span><span class="der">Valor</span><span></span>'
+                : '<span>Nómina</span><span>Empleados</span><span>Estado</span><span class="der">Valor</span><span></span>'}
+        </div>
+        ${pagina.map(x => esCuotas ? renderCuotaDetalle(x, cd.crono, cd.pagado) : renderNominaDetalle(x, cd.crono, cd.pagado)).join('')}
+        ${'<div class="cd-fila cd-vacia" aria-hidden="true"></div>'.repeat(CD_POR_PAGINA - pagina.length)}`;
+
+    if (slot) slot.innerHTML = htmlPaginadorModal({
+        actual: cd.pagina[cd.tab], paginas, ini, cantidad: pagina.length, total: filas.length,
+        nombre: esCuotas ? 'cuotas' : 'nóminas', attr: 'data-cd-pag', aria: esCuotas ? 'Páginas de cuotas' : 'Páginas de nóminas',
+    });
+}
+
+function cdRender() {
+    cdRenderTabs();
+    cdRenderBarra();
+    cdRenderLista();
+}
+
+// Datos de arriba (fecha, total, cuotas, nóminas) una vez cargado el detalle
+function cdRenderDatos() {
+    if (cd.estado !== 'ok') return;
+    const totalCuotas  = cd.detalle.reduce((s, d) => s + Number(d.val_a_pagar || 0), 0);
+    const totalNominas = cd.nominas.reduce((s, n) => s + Number(n.val_a_pagar || 0), 0);
+    setText('cd-total', formatCurrency(totalCuotas + totalNominas));
+    const prov = new Set(cd.detalle.map(d => d.nom_tercero)).size;
+    const emp  = cd.nominas.reduce((s, n) => s + (Number(n.cant_empleados) || 0), 0);
+    setText('cd-cuotas', cd.detalle.length);
+    setText('cd-cuotas-sub', cd.detalle.length ? `${prov} proveedor${prov === 1 ? '' : 'es'}` : 'Ninguna');
+    setText('cd-nominas', cd.nominas.length);
+    setText('cd-nominas-sub', cd.nominas.length ? `${emp} empleado${emp === 1 ? '' : 's'}` : 'Ninguna');
+}
+
+function initDetalleCronograma() {
+    document.querySelectorAll('.cd-tab').forEach(t => t.addEventListener('click', () => {
+        cd.tab = t.dataset.cdTab;
+        cdRender();
+    }));
+    document.getElementById('cd-pag-slot')?.addEventListener('click', e => {
+        const btn = e.target.closest('[data-cd-pag]');
+        if (!btn || btn.disabled) return;
+        cd.pagina[cd.tab] = parseInt(btn.dataset.cdPag, 10) || 1;
+        cdRenderLista();
+    });
+    // Quitar cuota / nómina (delegación: sirve en cualquier página)
+    document.getElementById('detalle-cuotas-list')?.addEventListener('click', e => {
+        const delCuota = e.target.closest('.btn-del-detalle');
+        if (delCuota) {
+            eliminarDetalleCronograma(delCuota.dataset.cronograma, delCuota.dataset.factura, delCuota.dataset.cuota);
+            return;
+        }
+        const delNom = e.target.closest('.btn-del-nomina');
+        if (delNom) eliminarNominaCronograma(delNom.dataset.cronograma, delNom.dataset.nomina, delNom.dataset.nombre);
+    });
+}
+
+async function agregarNominaCronograma() {
+    const btn = document.getElementById('agregar-nomina-btn');
+    if (btn?.disabled || !val('agregar-nomina-sel')) return;
+    if (btn) btn.disabled = true;
+    try {
+        const response = await fetch(window.location.href, { method: 'POST', body: new FormData(document.getElementById('agregar-nomina-form')) });
+        const text = await response.text();
+        let result;
+        try { result = JSON.parse(text); } catch (e) { result = { success: false, message: 'Respuesta inválida del servidor' }; }
+        if (result.success) {
+            showToast(result.message, 'success');
+            recargarAlCerrarDetalle = true;
+            if (window._cronoDetalleActual) openDetailModal(window._cronoDetalleActual);
+        } else {
+            showToast(result.message || 'No se pudo agregar la nómina.', 'error');
+        }
+    } catch (err) {
+        showToast('Error de conexión', 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function eliminarNominaCronograma(idCronograma, idNomina, nombre) {
+    abrirConfirmEliminar(
+        `Quitar ${nombre}`,
+        `¿Quitar la nómina ${nombre} del cronograma? Vuelve a quedar por programar en Cuentas por pagar → Nómina.`,
+        () => ejecutarEliminarNominaCronograma(idCronograma, idNomina)
+    );
+}
+
+function ejecutarEliminarNominaCronograma(idCronograma, idNomina) {
+    const formData = new FormData();
+    formData.append('btn_eliminar_detalle_nomina', '1');
+    formData.append('hid_det_id_cronograma', idCronograma);
+    formData.append('hid_det_id_cxp_nomina', idNomina);
+
+    fetch(window.location.href, { method: 'POST', body: formData })
+        .then(res => res.text())
+        .then(text => {
+            let result;
+            try { result = JSON.parse(text); } catch (e) { result = { success: false, message: 'Respuesta inválida' }; }
+            if (result.success) {
+                showToast(result.message, 'success');
+                recargarAlCerrarDetalle = true;
+                if (window._cronoDetalleActual) openDetailModal(window._cronoDetalleActual);
+            } else {
+                showToast(result.message || 'Error al quitar la nómina', 'error');
+            }
+        })
+        .catch(() => showToast('Error de conexión', 'error'));
+}
+
+// Si en el detalle se agregó o quitó una nómina, el total y la lista cambian:
+// al cerrar se recarga la página.
+let recargarAlCerrarDetalle = false;
+
 function openDetailModal(crono) {
+    // Si se vuelve a abrir el mismo cronograma (tras agregar o quitar algo), se
+    // conservan la pestaña y la página
+    const mismo = cd.crono && String(cd.crono.id_cronograma) === String(crono.id_cronograma);
     window._cronoDetalleActual = crono;
-    const pagado = estaPagado(crono);
+    cd.crono  = crono;
+    cd.pagado = estaPagado(crono);
+    cd.estado = 'cargando';
+    if (!mismo) { cd.tab = 'cuotas'; cd.pagina = { cuotas: 1, nominas: 1 }; }
+
+    const pagado = cd.pagado;
     const rechazadas = Number(crono.cant_rechazadas || 0);
+    const empRechazados = Number(crono.emp_rechazados || 0);   // (cxp-nomina 30-nov)
+    const totalRech = rechazadas + empRechazados;
 
     setText('detail-title', crono.nom_cronograma);
-    setText('detail-subtitle', `#${crono.id_cronograma} — ${pagado
-        ? (rechazadas > 0 ? `Pagado (con ${rechazadas} rechazada${rechazadas !== 1 ? 's' : ''})` : 'Pagado')
+    setText('detail-subtitle', `Cronograma #${crono.id_cronograma} — ${pagado
+        ? (totalRech > 0 ? `Pagado (con ${totalRech} pago${totalRech !== 1 ? 's' : ''} rechazado${totalRech !== 1 ? 's' : ''})` : 'Pagado')
         : 'Pendiente'}`);
 
-    const avisoCerrado = pagado ? `
-        <div class="crono-cerrado-aviso">
-            <i class="fas fa-lock"></i>
-            <span>El banco ya respondió este cronograma, así que quedó cerrado y no se puede editar.${rechazadas > 0
-                ? ' Las cuotas rechazadas siguen sin pagar: ya están disponibles para incluirlas en un cronograma nuevo.'
-                : ''}</span>
-        </div>` : '';
+    // Aviso de una línea (completo al pasar el mouse)
+    const notas = [];
+    if (rechazadas > 0)    notas.push('Las cuotas rechazadas ya están disponibles para un cronograma nuevo.');
+    if (empRechazados > 0) notas.push('Los empleados rechazados vuelven a Liquidar Nómina para que Gestión Humana los corrija y reenvíe.');
+    const aviso = pagado
+        ? { icono: 'fa-lock', clase: 'cerrado', texto: `El banco ya respondió este cronograma: quedó cerrado y no se puede editar.${notas.length ? ' ' + notas.join(' ') : ''}` }
+        : { icono: 'fa-info-circle', clase: '', texto: 'Puede quitar las cuotas y nóminas que aún no van en un archivo plano (botón de la papelera).' };
 
-    const content = document.getElementById('detail-content');
-    content.innerHTML = `
-        ${avisoCerrado}
-        <div class="detail-grid">
-            <div class="detail-item"><span class="detail-label">Fecha Programada</span><span class="detail-value">${formatDate(crono.fec_programacion)}</span></div>
-            <div class="detail-item"><span class="detail-label">Total a Pagar</span><span class="detail-value">${formatCurrency(crono.total_a_pagar)}</span></div>
-        </div>
-    `;
+    // Fecha: "en 3 días", "hoy", "hace 2 días"
+    const iso = fechaCortaCro(crono.fec_programacion);
+    let cuando = '';
+    if (iso) {
+        const [y, m, d] = iso.split('-').map(Number);
+        const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+        const dias = Math.round((new Date(y, m - 1, d) - hoy) / 86400000);
+        cuando = dias === 0 ? 'Hoy' : dias === 1 ? 'Mañana' : dias > 1 ? `En ${dias} días` : `Hace ${-dias} día${dias === -1 ? '' : 's'}`;
+    }
 
+    document.getElementById('detail-content').innerHTML = `
+        <p class="cd-aviso ${aviso.clase}" title="${escapeHtml(aviso.texto)}"><i class="fas ${aviso.icono}"></i><span>${escapeHtml(aviso.texto)}</span></p>
+        <div class="detail-grid cd-datos">
+            <div class="detail-item"><span class="detail-label">Fecha programada</span><span class="detail-value">${formatDate(iso)}${cuando ? ` <small>${cuando}</small>` : ''}</span></div>
+            <div class="detail-item"><span class="detail-label">Total a pagar</span><span class="detail-value cd-total" id="cd-total">${formatCurrency(crono.total_a_pagar)}</span></div>
+            <div class="detail-item"><span class="detail-label">Cuotas</span><span class="detail-value"><span id="cd-cuotas">…</span> <small id="cd-cuotas-sub"></small></span></div>
+            <div class="detail-item"><span class="detail-label">Nóminas</span><span class="detail-value"><span id="cd-nominas">…</span> <small id="cd-nominas-sub"></small></span></div>
+        </div>`;
+
+    cdRender();
     show('modal-detail');
-
-    const detalleList = document.getElementById('detalle-cuotas-list');
-    if (detalleList) detalleList.innerHTML = '<div class="empty-state"><i class="fas fa-spinner fa-spin"></i><p>Cargando...</p></div>';
 
     const formData = new FormData();
     formData.append('btn_ver_detalle', '1');
@@ -898,31 +1382,31 @@ function openDetailModal(crono) {
         .then(text => {
             let result;
             try { result = JSON.parse(text); } catch (e) { result = { success: false }; }
-            if (!detalleList) return;
-
-            if (result.success && result.detalle && result.detalle.length > 0) {
-                detalleList.innerHTML = renderResumenCuotas(result.detalle)
-                    + result.detalle.map(d => renderCuotaDetalle(d, crono, pagado)).join('');
-
-                // Conectar los botones de eliminar recién creados
-                detalleList.querySelectorAll('.btn-del-detalle').forEach(btn => {
-                    btn.addEventListener('click', () => eliminarDetalleCronograma(
-                        btn.dataset.cronograma,
-                        btn.dataset.factura,
-                        btn.dataset.cuota
-                    ));
-                });
-            } else {
-                detalleList.innerHTML = '<p class="tcx-lista-msg">No se encontraron cuotas para este cronograma.</p>';
-            }
+            if (cd.crono !== crono) return;   // se abrió otro mientras cargaba
+            if (!result.success) { cd.estado = 'error'; cdRender(); return; }
+            cd.detalle     = result.detalle || [];
+            cd.nominas     = result.nominas || [];
+            cd.disponibles = result.nominas_disponibles || [];
+            cd.estado      = 'ok';
+            // Cronograma solo de nómina: abre directo en esa pestaña
+            if (!mismo && !cd.detalle.length && cd.nominas.length) cd.tab = 'nominas';
+            cdRenderDatos();
+            cdRender();
         })
         .catch(() => {
-            if (detalleList) detalleList.innerHTML = '<p class="tcx-lista-msg error">Error al cargar el detalle.</p>';
+            if (cd.crono !== crono) return;
+            cd.estado = 'error';
+            cdRender();
         });
 }
 
 function closeDetailModal() {
     hide('modal-detail');
+    cd.crono = null;
+    if (recargarAlCerrarDetalle) {
+        recargarAlCerrarDetalle = false;
+        location.reload();
+    }
 }
 
 
@@ -969,6 +1453,7 @@ function ejecutarEliminarDetalleCronograma(idCronograma, idFactura, idCuota) {
 
             if (result.success) {
                 showToast(result.message, 'success');
+                recargarAlCerrarDetalle = true;
                 // Recargar el detalle sin cerrar el modal
                 const cronoActual = window._cronoDetalleActual;
                 if (cronoActual) {
@@ -993,9 +1478,18 @@ window.eliminarCronograma = function(id, nombre) {
         return;
     }
 
+    // (01-dic) Se avisa qué pasa con sus pagos: vuelven a quedar pendientes por programar
+    const cuotas  = Number(crono?.cant_cuotas)  || 0;
+    const nominas = Number(crono?.cant_nominas) || 0;
+    const partes  = [];
+    if (cuotas)  partes.push(`${cuotas} ${cuotas === 1 ? 'cuota' : 'cuotas'}`);
+    if (nominas) partes.push(`${nominas} ${nominas === 1 ? 'nómina' : 'nóminas'}`);
+    const pagos = partes.length
+        ? ` Sus ${partes.join(' y ')} volverán a quedar pendientes para programarse en otro cronograma.`
+        : '';
     abrirConfirmEliminar(
         `Eliminar "${nombre}"`,
-        `¿Desea eliminar el cronograma "${nombre}"? Esta acción es reversible desde la base de datos.`,
+        `¿Desea eliminar el cronograma "${nombre}"?${pagos}`,
         () => ejecutarEliminarCronograma(id)
     );
 };
@@ -1034,11 +1528,11 @@ function updateStats() {
     const data = datosCro();
     const pagados = data.filter(estaPagado);
     const pendientes = data.filter(c => !estaPagado(c));
-    const conRechazo = pagados.filter(c => Number(c.cant_rechazadas || 0) > 0).length;
+    const conRechazo = pagados.filter(c => Number(c.cant_rechazadas || 0) + Number(c.emp_rechazados || 0) > 0).length;
     setText('stat-total', data.length);
     setText('stat-pendientes', pendientes.length);
     setText('stat-pagados', pagados.length);
-    setText('stat-pagados-hint', conRechazo ? `${conRechazo} con cuotas rechazadas` : 'El banco ya respondió');
+    setText('stat-pagados-hint', conRechazo ? `${conRechazo} con pagos rechazados` : 'El banco ya respondió');
     setText('stat-programado', formatCurrency(pendientes.reduce((t, c) => t + (Number(c.total_a_pagar) || 0), 0)));
     setText('cro-cnt-all', data.length);
     setText('cro-cnt-pendiente', pendientes.length);
@@ -1055,7 +1549,10 @@ function prepararLista() {
             columnas: {
                 'Cronograma':       { valor: c => c.nom_cronograma },
                 'Fecha programada': { valor: c => fechaCortaCro(c.fec_programacion), tipo: 'fecha' },
+                'Pagos':            { valor: c => (Number(c.cant_cuotas) || 0) + (Number(c.cant_empleados) || 0), tipo: 'numero' },
                 'Total a pagar':    { valor: c => Number(c.total_a_pagar) || 0, tipo: 'numero' },
+                'Archivo plano':    { valor: c => Number(c.id_archivo_plano) || 0, tipo: 'numero' },
+                'Avance del pago':  { valor: c => avancePago(c).pct, tipo: 'numero' },
                 'Estado':           { valor: c => (estaPagado(c) ? 1 : 0), tipo: 'numero' },
             },
             onCambio: () => { if (pag) pag.inicio(); renderCronos(); },
@@ -1092,14 +1589,75 @@ function clearFilters() {
 }
 
 function badgeCrono(c) {
-    const pagado = estaPagado(c);
-    let html = pagado ? '<span class="badge ok">Pagado</span>' : '<span class="badge warn">Pendiente</span>';
-    // Resumen bajo el estado: cuántas cuotas pagó el banco y cuántas rechazó
-    const total = Number(c.cant_cuotas || 0), pag_ = Number(c.cant_pagadas || 0), rech = Number(c.cant_rechazadas || 0);
-    if (pag_ > 0 || rech > 0) {
-        html += `<span class="crono-resumen-pago">${pag_}/${total} pagada${pag_ !== 1 ? 's' : ''}${rech > 0 ? ` · <b>${rech} rechazada${rech !== 1 ? 's' : ''}</b>` : ''}</span>`;
+    return estaPagado(c) ? '<span class="badge ok">Pagado</span>' : '<span class="badge warn">Pendiente</span>';
+}
+
+// ---- Columnas de la lista ----
+const esVerdad = v => v === true || v === 't' || v === 'true' || v === 1;
+
+// Cuántos pagos aprobó o rechazó el banco (sale de la consulta de la lista).
+// Un pago es una cuota de factura o un empleado de una nómina programada.
+function avancePago(c) {
+    const total = (Number(c.cant_cuotas) || 0) + (Number(c.cant_empleados) || 0);
+    const pagadas = (Number(c.cant_pagadas) || 0) + (Number(c.emp_pagados) || 0);
+    const rechazadas = (Number(c.cant_rechazadas) || 0) + (Number(c.emp_rechazados) || 0);
+    return { total, pagadas, rechazadas, pct: total ? Math.round(pagadas * 100 / total) : 0 };
+}
+
+// "Hoy", "En 3 días", "Vencido hace 2 días" (solo para los pendientes)
+function cuandoCrono(c) {
+    if (estaPagado(c)) return '';
+    const iso = fechaCortaCro(c.fec_programacion);
+    if (!iso) return '';
+    const [a, m, d] = iso.split('-').map(Number);
+    const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+    const dias = Math.round((new Date(a, m - 1, d) - hoy) / 86400000);
+    if (dias === 0) return '<span class="tcx-sub crono-cuando hoy">Hoy</span>';
+    if (dias === 1) return '<span class="tcx-sub crono-cuando">Mañana</span>';
+    if (dias > 1)   return `<span class="tcx-sub crono-cuando">En ${dias} días</span>`;
+    return `<span class="tcx-sub crono-cuando vencido">Vencido hace ${-dias === 1 ? '1 día' : `${-dias} días`}</span>`;
+}
+
+function celdaCuotas(c) {
+    const cuotas  = Number(c.cant_cuotas) || 0;
+    const prov    = Number(c.cant_proveedores) || 0;
+    const nominas = Number(c.cant_nominas) || 0;
+    const emp     = Number(c.cant_empleados) || 0;
+    const lineas = [];
+    if (cuotas)  lineas.push(`${cuotas} ${cuotas === 1 ? 'cuota' : 'cuotas'} · ${prov} ${prov === 1 ? 'proveedor' : 'proveedores'}`);
+    if (nominas) lineas.push(`${nominas} ${nominas === 1 ? 'nómina' : 'nóminas'} · ${emp} ${emp === 1 ? 'empleado' : 'empleados'}`);
+    if (!lineas.length) return '<span class="tcx-sub">—</span>';
+    return `<span class="tcx-fuerte">${lineas[0]}</span>${lineas[1] ? `<span class="tcx-sub">${lineas[1]}</span>` : ''}`;
+}
+
+// Archivo plano más reciente con cuotas de este cronograma
+function celdaArchivo(c) {
+    if (!c.id_archivo_plano) {
+        return estaPagado(c)
+            ? '<span class="tcx-sub">—</span>'
+            : '<span class="crono-sin-archivo"><i class="fas fa-file-circle-plus" aria-hidden="true"></i> Sin archivo</span>';
     }
-    return html;
+    const generado = esVerdad(c.archivo_generado);
+    const otros = (Number(c.cant_archivos) || 1) - 1;
+    return `<span class="tcx-fuerte">${escapeHtml(c.nom_archivo)}</span>
+            <span class="tcx-sub">#${escapeHtml(c.id_archivo_plano)} · <span class="crono-arch-estado ${generado ? 'ok' : 'warn'}">${generado ? 'Generado' : 'Por generar'}</span>${otros > 0 ? ` · +${otros} más` : ''}</span>`;
+}
+
+// Barra: verde = pagadas, rojo = rechazadas, gris = sin respuesta del banco
+function celdaAvance(c) {
+    const { total, pagadas, rechazadas } = avancePago(c);
+    if (!total) return '<span class="tcx-sub">—</span>';
+    const pctPag = pagadas * 100 / total, pctRech = rechazadas * 100 / total;
+    const sinResp = total - pagadas - rechazadas;
+    const texto = pagadas + rechazadas === 0
+        ? 'Sin respuesta del banco'
+        : `${pagadas} de ${total} ${pagadas === 1 && total === 1 ? 'pagado' : 'pagados'}${rechazadas ? ` · <b>${rechazadas} ${rechazadas === 1 ? 'rechazado' : 'rechazados'}</b>` : ''}`;
+    return `<div class="crono-avance" title="${pagadas} pagos aprobados · ${rechazadas} rechazados · ${sinResp} sin respuesta">
+                <div class="crono-barra" aria-hidden="true">
+                    <span class="ok"  style="width:${pctPag}%"></span><span class="bad" style="width:${pctRech}%"></span>
+                </div>
+                <span class="crono-avance-txt">${texto}</span>
+            </div>`;
 }
 
 // Lista: filtrar → contar → ordenar → paginar → pintar
@@ -1114,7 +1672,7 @@ function renderCronos() {
     if (!tbody) return;
     if (filas.length === 0) {
         const hayDatos = datosCro().length > 0;
-        tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state">
+        tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">
             <i class="fas ${hayDatos ? 'fa-search' : 'fa-calendar-alt'}"></i>
             <p>${hayDatos ? 'Ningún cronograma coincide con los filtros' : 'No hay cronogramas para mostrar'}</p>
             <span>${hayDatos ? 'Cambie la búsqueda o use «Limpiar»' : 'Use «Nuevo cronograma» para registrar el primero'}</span>
@@ -1133,8 +1691,11 @@ function renderCronos() {
                <button type="button" class="btn-icon-sm reject" data-cro-accion="eliminar" title="Eliminar cronograma" aria-label="Eliminar ${nombre}"><i class="fas fa-trash"></i></button>`;
         return `<tr data-fila-abre data-id="${id}" tabindex="0" aria-label="Ver el cronograma ${nombre}">
             <td><span class="tcx-fuerte">${nombre}</span><span class="tcx-sub">#${id}</span></td>
-            <td class="tcx-num">${escapeHtml(formatDate(fechaCortaCro(c.fec_programacion)))}</td>
-            <td class="text-right tcx-num">${formatCurrency(c.total_a_pagar)}</td>
+            <td class="tcx-num"><span class="tcx-fuerte">${escapeHtml(formatDate(fechaCortaCro(c.fec_programacion)))}</span>${cuandoCrono(c)}</td>
+            <td>${celdaCuotas(c)}</td>
+            <td class="text-center tcx-num"><span class="tcx-fuerte">${formatCurrency(c.total_a_pagar)}</span></td>
+            <td>${celdaArchivo(c)}</td>
+            <td>${celdaAvance(c)}</td>
             <td><div class="crono-estado">${badgeCrono(c)}</div></td>
             <td class="col-acciones"><div class="actions-cell">${acciones}</div></td>
         </tr>`;
@@ -1221,9 +1782,18 @@ function initCronoModule() {
     // así no se pierde lo que se lleva escrito en un formulario por un clic
     // accidental. Se cierran solo con la X, "Cancelar" o "Cerrar".
 
-    document.querySelectorAll('.cuota-checkbox').forEach(cb => {
+    document.querySelectorAll('.cuota-checkbox, .nomina-checkbox').forEach(cb => {
         cb.addEventListener('change', updateSeleccionCuotas);
     });
+    initPicker();   // (01-dic) pestañas, filtros y paginación del nuevo cronograma
+    initDetalleCronograma();   // (01-dic) pestañas y paginación del detalle
+    document.getElementById('confirm-vencidas-pag')?.addEventListener('click', e => {
+        const btn = e.target.closest('[data-vencidas-pag]');
+        if (!btn || btn.disabled) return;
+        vencidasPagina = parseInt(btn.dataset.vencidasPag, 10) || 1;
+        renderVencidas();
+    });
+    document.getElementById('agregar-nomina-btn')?.addEventListener('click', agregarNominaCronograma);
 
     // ---------- CALENDARIO DE FECHA DE PAGO ----------
     initSelectorFecha();

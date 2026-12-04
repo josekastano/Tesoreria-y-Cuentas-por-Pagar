@@ -20,6 +20,9 @@ BEGIN
                                 'fun_delete_codigos_respuesta_banco',
                                 'fun_delete_bancos',
                                 'fun_devolver_nomina_tesoreria',
+                                'fun_devolver_cxp_nomina',
+                                'fun_delete_det_cronopagos_nomina',
+                                'fun_anular_archivo_nomina',
                                 'fun_devolver_inversion_tesoreria') LOOP
         EXECUTE 'DROP FUNCTION ' || r.fn;
     END LOOP;
@@ -203,29 +206,63 @@ LANGUAGE PLPGSQL;
 
 --------------------------------------------------------------------------------------------------------------------------------------
 -- FUNCIÓN DE DELETE LÓGICO DE ENCABEZADO DE CRONOGRAMA DE PAGOS
--- NOTA: Solo se permite borrar un cronograma "vacío", es decir, que no tenga
---       detalle (tab_det_cronopagos) ni cuotas en archivos planos (tab_det_archivo_plano).
+-- (01-dic) Antes no se podía eliminar un cronograma que tuviera cuotas, y
+--       tampoco se le podía quitar la última cuota: quedaba sin salida. Ahora:
+--       - Si ninguna de sus cuotas o nóminas está en un archivo plano, se
+--         eliminan sus líneas (las cuotas y las nóminas vuelven a quedar
+--         pendientes por programar) y el cronograma se marca como borrado.
+--       - Si alguna cuota o nómina ya está en un archivo plano, no se elimina:
+--         es un pago en proceso.
+--       Los mensajes nombran el cronograma por su nombre y número.
 --------------------------------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fun_delete_enc_cronopagos (wid_cronograma     tab_enc_cronopagos.id_cronograma%TYPE) RETURNS BOOLEAN AS
 $BODY$
+DECLARE wnom_cronograma  tab_enc_cronopagos.nom_cronograma%TYPE;
+        wcant            INTEGER;
+        warchivos        TEXT;
 BEGIN
 
     IF wid_cronograma IS NULL THEN
-        RAISE EXCEPTION 'El ID del cronograma no puede ser nulo.';
+        RAISE EXCEPTION 'Debe indicar el cronograma que desea eliminar.';
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM tab_enc_cronopagos WHERE id_cronograma = wid_cronograma AND ind_borrado = FALSE) THEN
-        RAISE EXCEPTION 'El cronograma % no existe o ya se encuentra inactivo.', wid_cronograma;
+    SELECT nom_cronograma INTO wnom_cronograma
+      FROM tab_enc_cronopagos
+     WHERE id_cronograma = wid_cronograma
+       AND ind_borrado   = FALSE
+       FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El cronograma #% no existe o ya fue eliminado.', wid_cronograma;
     END IF;
 
-    IF EXISTS (SELECT 1 FROM tab_det_cronopagos WHERE id_cronograma = wid_cronograma) THEN
-        RAISE EXCEPTION 'El cronograma % tiene detalle asociado y no puede ser borrado.', wid_cronograma;
+-- CUOTAS EN ARCHIVOS PLANOS: pago en proceso, no se puede eliminar
+    SELECT COUNT(*), string_agg(DISTINCT '#' || id_archivo_plano::TEXT, ', ')
+      INTO wcant, warchivos
+      FROM tab_det_archivo_plano
+     WHERE id_cronograma = wid_cronograma;
+
+    IF wcant > 0 THEN
+        RAISE EXCEPTION 'No es posible eliminar el cronograma «%» (#%) porque % de sus cuotas ya forma% parte del archivo plano %. Un cronograma con pagos en proceso no puede eliminarse.',
+            wnom_cronograma, wid_cronograma, wcant, CASE WHEN wcant = 1 THEN '' ELSE 'n' END, warchivos;
     END IF;
 
--- VALIDAR QUE NO TENGA LÍNEAS EN ARCHIVOS PLANOS (ahora id_cronograma está en el detalle)
-    IF EXISTS (SELECT 1 FROM tab_det_archivo_plano WHERE id_cronograma = wid_cronograma) THEN
-        RAISE EXCEPTION 'El cronograma % tiene cuotas en archivos planos y no puede ser borrado.', wid_cronograma;
+-- (cxp-nomina 30-nov) NÓMINAS EN ARCHIVOS PLANOS: pago en proceso, no se puede eliminar
+    SELECT COUNT(DISTINCT id_cxp_nomina), string_agg(DISTINCT '#' || id_archivo_plano::TEXT, ', ')
+      INTO wcant, warchivos
+      FROM tab_det_archivo_nomina
+     WHERE id_cronograma = wid_cronograma;
+
+    IF wcant > 0 THEN
+        RAISE EXCEPTION 'No es posible eliminar el cronograma «%» (#%) porque % de sus nóminas ya forma% parte del archivo plano %. Un cronograma con pagos en proceso no puede eliminarse.',
+            wnom_cronograma, wid_cronograma, wcant, CASE WHEN wcant = 1 THEN '' ELSE 'n' END, warchivos;
     END IF;
+
+-- (01-dic) Sus cuotas y nóminas salen del cronograma y vuelven a quedar
+-- pendientes por programar (trg_calcular_total_cronograma y
+-- trg_calcular_total_cronograma_nomina recalculan el total).
+    DELETE FROM tab_det_cronopagos        WHERE id_cronograma = wid_cronograma;
+    DELETE FROM tab_det_cronopagos_nomina WHERE id_cronograma = wid_cronograma;
 
     UPDATE tab_enc_cronopagos
     SET    ind_borrado    = TRUE
@@ -290,8 +327,10 @@ BEGIN
         RAISE EXCEPTION 'La cuota % de la factura % está en un archivo plano. Quítela del archivo antes de sacarla del cronograma.', wid_cuota, wid_factura;
     END IF;
 
-    IF (SELECT COUNT(id_factura) FROM tab_det_cronopagos WHERE id_cronograma = wid_cronograma) <= 1 THEN
-        RAISE EXCEPTION 'No se puede eliminar la última cuota del cronograma %. Un cronograma debe conservar al menos una cuota; si desea dejarlo vacío, elimine el cronograma completo.', wid_cronograma;
+-- (cxp-nomina 30-nov) Las nóminas programadas también cuentan como líneas del cronograma
+    IF (SELECT COUNT(*) FROM tab_det_cronopagos        WHERE id_cronograma = wid_cronograma)
+     + (SELECT COUNT(*) FROM tab_det_cronopagos_nomina WHERE id_cronograma = wid_cronograma) <= 1 THEN
+        RAISE EXCEPTION 'No es posible quitar la única cuota del cronograma #%. Un cronograma debe conservar al menos un pago; si ya no lo necesita, elimínelo completo desde la lista de cronogramas.', wid_cronograma;
     END IF;
 
 -- SE BORRA LA LÍNEA (trg_calcular_total_cronograma recalcula total_a_pagar)
@@ -389,14 +428,193 @@ $BODY$
 LANGUAGE PLPGSQL;
 
 --------------------------------------------------------------------------------------------------------------------------------------
--- FUNCIÓN DE DELETE: DEVOLVER UN ARCHIVO DE NÓMINA A NÓMINA (borrado físico del archivo)
--- Solo mientras Tesorería no lo haya descargado (ind_generado = FALSE).
--- Borra el archivo y deja los empleados como estaban: 0 (sin enviar), o 3
--- si en un envío anterior el banco los había rechazado.
+-- FUNCIÓN: DEVOLVER UNA CUENTA POR PAGAR DE NÓMINA A GESTIÓN HUMANA   (cxp-nomina 30-nov)
+-- La usa Cuentas por pagar → Nómina → "Devolver a Gestión Humana".
+-- Solo mientras la nómina esté PENDIENTE (sin cronograma). Si ya está en un
+-- cronograma, primero se quita de él (y si tiene archivo plano sin descargar,
+-- primero se anula el archivo).
+-- - El motivo es obligatorio: lo verá Gestión Humana.
+-- - Los empleados vuelven a quedar como estaban: 0 (sin enviar), o 3 si en un
+--   envío anterior el banco los había rechazado. Así Nómina puede volver a
+--   liquidar y enviar.
+-- - Se borran las líneas (apuntan a tab_nomina y no dejarían volver a
+--   liquidar). El encabezado se queda con la foto del envío, quién y cuándo
+--   la devolvió y el motivo; la auditoría guarda las líneas borradas.
 --------------------------------------------------------------------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION fun_devolver_nomina_tesoreria (wid_archivo_plano  tab_enc_archivo_plano.id_archivo_plano%TYPE) RETURNS BOOLEAN AS
+CREATE OR REPLACE FUNCTION fun_devolver_cxp_nomina (wid_cxp_nomina   tab_enc_cxp_nomina.id_cxp_nomina%TYPE,
+                                                    wobs_devolucion  tab_enc_cxp_nomina.obs_devolucion%TYPE) RETURNS BOOLEAN AS
+$BODY$
+DECLARE wcxp            RECORD;
+        wid_cronograma  tab_det_cronopagos_nomina.id_cronograma%TYPE;
+        wobs            tab_enc_cxp_nomina.obs_devolucion%TYPE;
+BEGIN
+
+    IF wid_cxp_nomina IS NULL THEN
+        RAISE EXCEPTION 'El ID de la nómina por pagar no puede ser nulo.';
+    END IF;
+
+    wobs := TRIM(COALESCE(wobs_devolucion, ''));
+
+    IF LENGTH(wobs) < 5 THEN
+        RAISE EXCEPTION 'Escriba el motivo de la devolución (mínimo 5 caracteres): Gestión Humana lo necesita para corregir.';
+    END IF;
+
+    IF LENGTH(wobs) > 200 THEN
+        RAISE EXCEPTION 'El motivo de la devolución no puede superar 200 caracteres.';
+    END IF;
+
+-- FORMATO: lista blanca de caracteres (mismo patrón 'texto' que erp_lib en PHP y JS)
+    IF wobs !~ '^[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9 \n\r.,;:¿?¡!()"''%/-]+$' THEN
+        RAISE EXCEPTION 'El motivo solo admite letras, números, espacios y los signos . , ; : ¿ ? ¡ ! ( ) - " '' %% /';
+    END IF;
+
+    SELECT nom_cxp_nomina, ind_devuelta INTO wcxp
+      FROM tab_enc_cxp_nomina
+     WHERE id_cxp_nomina = wid_cxp_nomina
+       FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'La nómina por pagar % no existe.', wid_cxp_nomina;
+    END IF;
+
+    IF wcxp.ind_devuelta THEN
+        RAISE EXCEPTION 'La nómina % ya fue devuelta a Gestión Humana.', wcxp.nom_cxp_nomina;
+    END IF;
+
+-- SOLO SI NO ESTÁ EN UN CRONOGRAMA
+    SELECT id_cronograma INTO wid_cronograma
+      FROM tab_det_cronopagos_nomina
+     WHERE id_cxp_nomina = wid_cxp_nomina;
+
+    IF FOUND THEN
+        RAISE EXCEPTION 'La nómina % está programada en el cronograma %. Quítela del cronograma antes de devolverla.',
+            wcxp.nom_cxp_nomina, wid_cronograma;
+    END IF;
+
+-- EMPLEADOS: vuelven a 0, o a 3 si ya tenían un rechazo del banco
+    UPDATE tab_nomina n
+       SET estado_pago = CASE WHEN EXISTS (SELECT 1 FROM tab_pagos_nomina p
+                                            WHERE p.ano_nomina  = n.ano_nomina
+                                              AND p.mes_nomina  = n.mes_nomina
+                                              AND p.val_periodo = n.val_periodo
+                                              AND p.id_empleado = n.id_empleado
+                                              AND p.estado_pago = 3)
+                              THEN 3 ELSE 0 END,
+           id_archivo_plano = NULL
+      FROM tab_det_cxp_nomina d
+     WHERE d.id_cxp_nomina = wid_cxp_nomina
+       AND n.ano_nomina    = d.ano_nomina
+       AND n.mes_nomina    = d.mes_nomina
+       AND n.val_periodo   = d.val_periodo
+       AND n.id_empleado   = d.id_empleado
+       AND n.estado_pago   = 1;
+
+    DELETE FROM tab_det_cxp_nomina WHERE id_cxp_nomina = wid_cxp_nomina;
+
+    UPDATE tab_enc_cxp_nomina
+       SET ind_devuelta          = TRUE,
+           fec_devolucion        = CURRENT_TIMESTAMP,
+           id_usuario_devolucion = fun_usuario_erp(),
+           obs_devolucion        = wobs
+     WHERE id_cxp_nomina = wid_cxp_nomina;
+
+    RETURN TRUE;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, SQLERRM);
+END;
+$BODY$
+LANGUAGE PLPGSQL;
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- FUNCIÓN DE DELETE: QUITAR UNA NÓMINA DE UN CRONOGRAMA (borrado físico)   (cxp-nomina 30-nov)
+-- Solo de un cronograma pendiente y si la nómina no tiene archivo plano (si lo
+-- tiene y no se ha descargado, primero se anula el archivo). La nómina vuelve
+-- a quedar PENDIENTE: se puede programar en otro cronograma o devolver.
+-- Igual que con las cuotas, el cronograma debe conservar al menos un pago.
+--------------------------------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fun_delete_det_cronopagos_nomina (wid_cronograma  tab_det_cronopagos_nomina.id_cronograma%TYPE,
+                                                             wid_cxp_nomina  tab_det_cronopagos_nomina.id_cxp_nomina%TYPE) RETURNS BOOLEAN AS
+$BODY$
+DECLARE wcrono          RECORD;
+        wid_archivo     tab_det_archivo_nomina.id_archivo_plano%TYPE;
+        wind_generado   tab_enc_archivo_plano.ind_generado%TYPE;
+BEGIN
+
+    IF wid_cronograma IS NULL OR wid_cxp_nomina IS NULL THEN
+        RAISE EXCEPTION 'El ID del cronograma y el de la nómina no pueden ser nulos.';
+    END IF;
+
+    SELECT ind_estado, ind_borrado INTO wcrono
+      FROM tab_enc_cronopagos
+     WHERE id_cronograma = wid_cronograma;
+
+    IF NOT FOUND OR wcrono.ind_borrado THEN
+        RAISE EXCEPTION 'El cronograma % no existe o se encuentra inactivo.', wid_cronograma;
+    END IF;
+
+    IF wcrono.ind_estado THEN
+        RAISE EXCEPTION 'El cronograma % ya se encuentra pagado y su detalle no puede ser modificado.', wid_cronograma;
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM tab_det_cronopagos_nomina
+                    WHERE id_cronograma = wid_cronograma
+                      AND id_cxp_nomina = wid_cxp_nomina) THEN
+        RAISE EXCEPTION 'La nómina % no está en el cronograma %.', wid_cxp_nomina, wid_cronograma;
+    END IF;
+
+-- NO SI YA TIENE ARCHIVO PLANO
+    SELECT d.id_archivo_plano, e.ind_generado INTO wid_archivo, wind_generado
+      FROM tab_det_archivo_nomina d
+      JOIN tab_enc_archivo_plano  e ON e.id_archivo_plano = d.id_archivo_plano
+     WHERE d.id_cronograma = wid_cronograma
+       AND d.id_cxp_nomina = wid_cxp_nomina
+     LIMIT 1;
+
+    IF FOUND THEN
+        IF wind_generado THEN
+            RAISE EXCEPTION 'La nómina ya se envió al banco en el archivo plano % y no se puede quitar del cronograma.', wid_archivo;
+        END IF;
+        RAISE EXCEPTION 'La nómina está en el archivo plano %. Anule el archivo antes de quitarla del cronograma.', wid_archivo;
+    END IF;
+
+-- EL CRONOGRAMA DEBE CONSERVAR AL MENOS UN PAGO (cuota o nómina)
+    IF (SELECT COUNT(*) FROM tab_det_cronopagos        WHERE id_cronograma = wid_cronograma)
+     + (SELECT COUNT(*) FROM tab_det_cronopagos_nomina WHERE id_cronograma = wid_cronograma) <= 1 THEN
+        RAISE EXCEPTION 'No se puede quitar el último pago del cronograma %. Un cronograma debe conservar al menos un pago; si desea dejarlo vacío, elimine el cronograma completo.', wid_cronograma;
+    END IF;
+
+-- trg_calcular_total_cronograma_nomina recalcula total_a_pagar
+    DELETE FROM tab_det_cronopagos_nomina
+     WHERE id_cronograma = wid_cronograma
+       AND id_cxp_nomina = wid_cxp_nomina;
+
+    RETURN TRUE;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, SQLERRM);
+END;
+$BODY$
+LANGUAGE PLPGSQL;
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- FUNCIÓN DE DELETE: ANULAR UN ARCHIVO PLANO DE NÓMINA (borrado físico del archivo)   (cxp-nomina 30-nov)
+-- Reemplaza a fun_devolver_nomina_tesoreria. Solo mientras Tesorería no lo
+-- haya descargado (ind_generado = FALSE).
+-- - Archivo creado desde un cronograma (el flujo nuevo): se borra y la
+--   nómina vuelve a quedar PROGRAMADA en su cronograma, lista para generar
+--   otro archivo (otra cuenta de origen, otra fecha...). Los empleados siguen
+--   enviados a Tesorería. Devuelve 'CRONOGRAMA'.
+-- - Archivo viejo, que Nómina enviaba directo (sin cronograma): se borra y
+--   los empleados vuelven a Nómina como antes: 0 (sin enviar), o 3 si ya
+--   tenían un rechazo del banco. Devuelve 'NOMINA'.
+--------------------------------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fun_anular_archivo_nomina (wid_archivo_plano  tab_enc_archivo_plano.id_archivo_plano%TYPE) RETURNS VARCHAR AS
 $BODY$
 DECLARE wind_generado  tab_enc_archivo_plano.ind_generado%TYPE;
+        wdestino       VARCHAR(10);
 BEGIN
 
     IF wid_archivo_plano IS NULL THEN
@@ -417,31 +635,48 @@ BEGIN
     END IF;
 
     IF wind_generado THEN
-        RAISE EXCEPTION 'El archivo plano % ya fue descargado para el banco y no se puede devolver. Espere la respuesta del banco.', wid_archivo_plano;
+        RAISE EXCEPTION 'El archivo plano % ya fue descargado para el banco y no se puede anular. Espere la respuesta del banco.', wid_archivo_plano;
     END IF;
 
--- Empleados: vuelven a 0, o a 3 si ya tenían un rechazo del banco
-    UPDATE tab_nomina n
-       SET estado_pago = CASE WHEN EXISTS (SELECT 1 FROM tab_pagos_nomina p
-                                            WHERE p.ano_nomina  = n.ano_nomina
-                                              AND p.mes_nomina  = n.mes_nomina
-                                              AND p.val_periodo = n.val_periodo
-                                              AND p.id_empleado = n.id_empleado
-                                              AND p.estado_pago = 3)
-                              THEN 3 ELSE 0 END,
-           id_archivo_plano = NULL
-      FROM tab_det_archivo_nomina d
-     WHERE d.id_archivo_plano = wid_archivo_plano
-       AND n.ano_nomina       = d.ano_nomina
-       AND n.mes_nomina       = d.mes_nomina
-       AND n.val_periodo      = d.val_periodo
-       AND n.id_empleado      = d.id_empleado
-       AND n.estado_pago      = 1;
+    IF EXISTS (SELECT 1 FROM tab_det_archivo_nomina
+                WHERE id_archivo_plano = wid_archivo_plano
+                  AND id_cxp_nomina IS NOT NULL) THEN
+        -- Flujo nuevo: la nómina sigue en Tesorería, programada en su cronograma
+        UPDATE tab_nomina n
+           SET id_archivo_plano = NULL
+          FROM tab_det_archivo_nomina d
+         WHERE d.id_archivo_plano = wid_archivo_plano
+           AND n.ano_nomina       = d.ano_nomina
+           AND n.mes_nomina       = d.mes_nomina
+           AND n.val_periodo      = d.val_periodo
+           AND n.id_empleado      = d.id_empleado
+           AND n.estado_pago      = 1;
+        wdestino := 'CRONOGRAMA';
+    ELSE
+        -- Archivo viejo: los empleados vuelven a Nómina (0, o 3 si ya tenían un rechazo)
+        UPDATE tab_nomina n
+           SET estado_pago = CASE WHEN EXISTS (SELECT 1 FROM tab_pagos_nomina p
+                                                WHERE p.ano_nomina  = n.ano_nomina
+                                                  AND p.mes_nomina  = n.mes_nomina
+                                                  AND p.val_periodo = n.val_periodo
+                                                  AND p.id_empleado = n.id_empleado
+                                                  AND p.estado_pago = 3)
+                                  THEN 3 ELSE 0 END,
+               id_archivo_plano = NULL
+          FROM tab_det_archivo_nomina d
+         WHERE d.id_archivo_plano = wid_archivo_plano
+           AND n.ano_nomina       = d.ano_nomina
+           AND n.mes_nomina       = d.mes_nomina
+           AND n.val_periodo      = d.val_periodo
+           AND n.id_empleado      = d.id_empleado
+           AND n.estado_pago      = 1;
+        wdestino := 'NOMINA';
+    END IF;
 
     DELETE FROM tab_det_archivo_nomina WHERE id_archivo_plano = wid_archivo_plano;
     DELETE FROM tab_enc_archivo_plano  WHERE id_archivo_plano = wid_archivo_plano;
 
-    RETURN TRUE;
+    RETURN wdestino;
 
 EXCEPTION
     WHEN OTHERS THEN

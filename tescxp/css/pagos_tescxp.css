@@ -9,10 +9,9 @@
    Colores: solo variables --erp-* de src/css/erp_base.css.
    ============================================================ */
 
-/* ---- Ventanas: anchos ---- */
-#modal-import .modal-box { max-width: 700px; }
-#modal-detail .modal-box { max-width: 560px; }
-.erp-modal .detail-item-ancho { grid-column: 1 / -1; }
+/* ---- Ventanas: anchos ----
+   (01-dic) Las tres ventanas miden 960px como los detalles de Cuentas por
+   pagar, Cronograma y Archivo plano; cada una tiene un alto fijo. */
 
 /* ---- Lista ---- */
 #mod-historial .filter-bar .search-wrapper { min-width: 220px; }
@@ -21,173 +20,432 @@
 #mod-historial .data-table thead th,
 #mod-historial .data-table tbody td { padding-left: 12px; padding-right: 12px; }
 
-.erp-modal .config-hint {
-    font-size: 12px; color: var(--erp-sub);
-    background: var(--erp-soft);
-    border: 1px solid color-mix(in srgb, var(--erp-primary) 30%, var(--erp-surface));
-    border-radius: 8px;
-    padding: 12px 14px;
-    margin-top: 4px;
-    line-height: 1.5;
-    display: flex; align-items: flex-start; gap: 8px;
-    text-wrap: pretty;
-}
-
-.erp-modal .config-hint i { color: var(--erp-primary); font-size: 14px; margin-top: 1px; flex-shrink: 0; }
-
-
 /* ============================================
-   IMPORTAR RESPUESTA DEL BANCO (resumen y filas que arma el JS)
+   IMPORTAR RESPUESTA DEL BANCO (#modal-import)
+   Archivo cargado, resumen (aprobados, rechazados, errores) y los pagos
+   en tabla. Todo sobre blanco, como los demás modales de Tesorería.
+   La caja es una columna flexible: solo la tabla hace scroll.
    ============================================ */
-.erp-modal .import-resumen {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
-    margin: 4px 0 20px;
+#modal-import .modal-box.imp-box {
+    width: min(960px, calc(100vw - 32px)); max-width: min(960px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px);
+    display: flex; flex-direction: column; overflow: hidden;
+}
+#modal-import .imp-box > :is(.modal-header, .modal-footer) { flex-shrink: 0; }
+#modal-import .imp-body {
+    flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+    padding: 20px 22px; background: var(--erp-surface); overflow-y: auto;
+}
+#modal-import .imp-form { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 14px; }
+
+/* Archivo cargado */
+#modal-import .imp-archivo {
+    display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+    border: 1px solid var(--erp-line); border-radius: 14px;
+}
+#modal-import .imp-archivo-ico {
+    width: 38px; height: 38px; flex-shrink: 0; display: grid; place-items: center; border-radius: 11px;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 17px;
+}
+#modal-import .imp-archivo-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-import .imp-archivo-info small { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted); }
+#modal-import .imp-archivo-info b {
+    font-size: 13.5px; font-weight: 700; color: var(--erp-strong);
+    font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#modal-import .imp-archivo-filas {
+    flex-shrink: 0; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--erp-line);
+    font-size: 11.5px; font-weight: 600; color: var(--erp-sub);
 }
 
-.erp-modal .import-resumen-item {
-    background: var(--erp-subtle);
-    border: 1px solid var(--erp-line);
-    border-radius: 14px;
-    padding: 14px 10px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    text-align: center;
+/* Resumen */
+#modal-import .imp-resumen { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+#modal-import .imp-kpi {
+    --tono: var(--erp-muted); --tono-bg: var(--erp-subtle-2);
+    display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 14px;
+    border: 1px solid var(--erp-line); border-radius: 14px; background: var(--erp-surface);
+}
+#modal-import .imp-kpi.ok   { --tono: var(--erp-success-strong); --tono-bg: var(--erp-success-bg); }
+#modal-import .imp-kpi.bad  { --tono: var(--erp-danger-strong);  --tono-bg: var(--erp-danger-bg); }
+#modal-import .imp-kpi.warn { --tono: var(--erp-warning-strong); --tono-bg: var(--erp-warning-bg); border-color: color-mix(in srgb, var(--erp-warning) 45%, var(--erp-surface)); }
+#modal-import .imp-kpi-ico {
+    width: 38px; height: 38px; flex-shrink: 0; display: grid; place-items: center; border-radius: 11px;
+    background: var(--tono-bg); color: var(--tono); font-size: 16px;
+}
+#modal-import .imp-kpi > div { min-width: 0; display: flex; flex-direction: column; }
+#modal-import .imp-kpi small { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted); }
+#modal-import .imp-kpi b { font-size: 22px; font-weight: 800; line-height: 1.15; color: var(--erp-strong); font-variant-numeric: tabular-nums; }
+#modal-import .imp-kpi em {
+    font-style: normal; font-size: 11.5px; color: var(--erp-muted); font-variant-numeric: tabular-nums;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#modal-import .imp-kpi.warn em { color: var(--erp-warning-ink); font-weight: 600; }
+
+/* Tabla de pagos (scroll propio, cabecera fija) */
+#modal-import .imp-tabla {
+    --imp-cols: minmax(0, 1.5fr) minmax(0, 1.3fr) minmax(90px, .55fr) minmax(120px, auto);
+    flex: 0 1 auto; min-height: 96px; max-height: 420px; overflow-y: auto; overscroll-behavior: contain;
+    border: 1px solid var(--erp-line); border-radius: 14px;
+    scrollbar-width: thin; scrollbar-color: var(--erp-line-strong) transparent;
+}
+#modal-import .imp-cab,
+#modal-import .imp-fila { display: grid; grid-template-columns: var(--imp-cols); align-items: center; gap: 16px; padding: 0 16px; }
+#modal-import .imp-cab {
+    position: sticky; top: 0; z-index: 1; padding-top: 10px; padding-bottom: 10px;
+    background: var(--erp-surface); border-bottom: 1px solid var(--erp-line);
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted);
+}
+#modal-import .imp-cab .der { text-align: right; }
+#modal-import .imp-fila { padding-top: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--erp-line); }
+#modal-import .imp-fila:last-child { border-bottom: 0; }
+#modal-import .imp-fila:hover { background: color-mix(in srgb, var(--erp-primary) 3%, var(--erp-surface)); }
+#modal-import .imp-fila.error { box-shadow: inset 4px 0 0 var(--erp-danger-strong); }
+
+#modal-import .imp-quien { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#modal-import .imp-quien b { font-size: 13px; font-weight: 700; line-height: 1.35; color: var(--erp-strong); overflow-wrap: anywhere; }
+#modal-import .imp-quien small { font-size: 11.5px; color: var(--erp-muted); font-variant-numeric: tabular-nums; }
+
+#modal-import .imp-respuesta { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+#modal-import .imp-estado {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 700;
+}
+#modal-import .imp-estado i { font-size: 10px; }
+#modal-import .imp-estado.ok  { background: var(--erp-success-bg); color: var(--erp-success-ink); }
+#modal-import .imp-estado.bad { background: var(--erp-danger-bg);  color: var(--erp-danger-ink); }
+#modal-import .imp-respuesta small { font-size: 11.5px; line-height: 1.4; color: var(--erp-sub); }
+
+#modal-import .imp-fecha { font-size: 12.5px; color: var(--erp-text); font-variant-numeric: tabular-nums; }
+#modal-import .imp-valor { text-align: right; font-size: 14px; font-weight: 800; color: var(--erp-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Fila con error: el mensaje ocupa respuesta + fecha */
+#modal-import .imp-error {
+    grid-column: 2 / span 2; display: flex; align-items: flex-start; gap: 8px; min-width: 0;
+    font-size: 12px; line-height: 1.45; color: var(--erp-danger-ink);
+}
+#modal-import .imp-error i { margin-top: 2px; color: var(--erp-danger-strong); }
+#modal-import .imp-error b { font-weight: 700; }
+
+#modal-import .imp-vacio {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    min-height: 140px; padding: 24px; text-align: center; color: var(--erp-muted);
+}
+#modal-import .imp-vacio i {
+    width: 46px; height: 46px; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 18px;
+}
+#modal-import .imp-vacio p { margin: 0; font-size: 13px; font-weight: 600; color: var(--erp-sub); }
+
+/* Ayuda técnica: (01-dic) enlace en el recuadro del archivo que abre un panel flotante */
+#modal-import .imp-ayuda { flex-shrink: 0; font-size: 12px; color: var(--erp-sub); }
+#modal-import .imp-ayuda summary {
+    display: inline-flex; align-items: center; gap: 7px; cursor: pointer; list-style: none;
+    font-weight: 600; color: var(--erp-primary);
+}
+#modal-import .imp-ayuda summary::-webkit-details-marker { display: none; }
+#modal-import .imp-ayuda summary:hover { text-decoration: underline; }
+#modal-import .imp-ayuda summary:focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 2px; border-radius: 4px; }
+#modal-import .imp-ayuda p {
+    margin: 8px 0 0; padding: 10px 14px; line-height: 1.5;
+    border: 1px solid var(--erp-line); border-radius: 12px;
+}
+#modal-import .imp-archivo { position: relative; }
+#modal-import .imp-archivo .imp-ayuda { order: 9; margin-left: 4px; }
+#modal-import .imp-archivo .imp-ayuda[open] > p {
+    position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; width: min(460px, calc(100vw - 80px));
+    margin: 0; background: var(--erp-surface); box-shadow: 0 12px 32px rgba(15, 23, 42, .16);
+}
+#modal-import .imp-ayuda strong { color: var(--erp-strong); }
+
+/* Pie: paginador (izquierda) y botones juntos (derecha) */
+#modal-import .modal-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+
+/* (01-dic) Paginador del pie y botones juntos */
+#modal-import .cxpn-emp-pag-slot,
+#modal-alerta-inc .cxpn-emp-pag-slot { margin-right: auto; min-width: 0; }
+#modal-import .cxpn-emp-pag-slot:empty,
+#modal-alerta-inc .cxpn-emp-pag-slot:empty { display: none; }
+#modal-import .pg-footer-btns { display: flex; align-items: center; gap: 10px; flex-shrink: 0; margin-left: auto; }
+#modal-import .pg-footer-btns .btn { white-space: nowrap; }
+#modal-import #import-subtitle.aviso { color: var(--erp-warning-ink); font-weight: 600; }
+#modal-import .imp-fila-vacia:hover { background: none; }
+
+/* (01-dic) Tamaño fijo en pantallas grandes: 5 filas de alto fijo, haya 1 o 500 */
+@media (min-width: 761px) {
+    #modal-import .imp-body { padding: 16px 22px 14px; }
+    #modal-import .imp-form { gap: 12px; flex: none; }
+    #modal-import .imp-archivo { box-sizing: border-box; height: 58px; padding-top: 0; padding-bottom: 0; align-items: center; }
+    #modal-import .imp-archivo-info b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #modal-import .imp-kpi { box-sizing: border-box; height: 76px; padding-top: 0; padding-bottom: 0; align-items: center; }
+    #modal-import .imp-kpi em { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #modal-import .imp-tabla { box-sizing: border-box; flex: none; height: 323px; min-height: 0; max-height: none; overflow: hidden; }
+    #modal-import .imp-cab { box-sizing: border-box; height: 32px; padding-top: 0; padding-bottom: 0; position: static; }
+    #modal-import .imp-fila { box-sizing: border-box; height: 58px; padding-top: 0; padding-bottom: 0; }
+    #modal-import .imp-fila:last-child { border-bottom: 1px solid var(--erp-line); }
+    #modal-import .imp-fila:nth-child(6) { border-bottom: 0; }
+    #modal-import .imp-quien b,
+    #modal-import .imp-quien small,
+    #modal-import .imp-respuesta small { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+    #modal-import .imp-error { align-items: center; }
+    #modal-import .imp-error span { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    #modal-import .imp-error i { margin-top: 0; }
+    #modal-import .imp-vacio { box-sizing: border-box; height: 100%; min-height: 0; }
 }
 
-.erp-modal .import-resumen-item.ok {
-    background: var(--erp-success-bg);
-    border-color: color-mix(in srgb, var(--erp-success-strong) 25%, var(--erp-surface));
+@media (max-width: 760px) {
+    #modal-import .imp-fila-vacia { display: none; }
+    #modal-import .cxpn-emp-pag-slot { flex-basis: 100%; margin-right: 0; }
+    #modal-import .imp-archivo { flex-wrap: wrap; row-gap: 8px; }
+    #modal-import .imp-archivo-info { flex: 1 1 0; }
+    #modal-import .imp-archivo-info b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+    #modal-import .imp-archivo .imp-ayuda { flex-basis: 100%; margin-left: 0; }
+    #modal-import .imp-archivo .imp-ayuda[open] > p { left: 0; right: auto; width: auto; }
+    #modal-import .imp-body { padding: 16px; }
+    #modal-import .imp-resumen { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    #modal-import .imp-kpi { padding: 10px 12px; }
+    #modal-import .imp-kpi > div { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+    #modal-import .imp-kpi small { flex-basis: 100%; }
+    #modal-import .imp-kpi b { font-size: 18px; }
+    /* Cada pago es una tarjeta; se desplaza todo el cuerpo, no la tabla */
+    #modal-import :is(.imp-form, .imp-tabla) { flex: none; }
+    #modal-import .imp-tabla { max-height: none; overflow: visible; min-height: 0; }
+    #modal-import .imp-cab { display: none; }
+    #modal-import .imp-fila { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding: 12px 14px; }
+    #modal-import .imp-quien { grid-column: 1; grid-row: 1; }
+    #modal-import .imp-valor { grid-column: 2; grid-row: 1; align-self: start; }
+    #modal-import .imp-respuesta { grid-column: 1; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+    #modal-import .imp-fecha { grid-column: 2; text-align: right; font-size: 12px; color: var(--erp-muted); }
+    #modal-import .imp-error { grid-column: 1 / -1; }
 }
 
-.erp-modal .import-resumen-item.bad {
-    background: var(--erp-danger-bg);
-    border-color: color-mix(in srgb, var(--erp-danger) 25%, var(--erp-surface));
+/* ============================================================
+   (01-dic) DETALLE DEL PAGO (#modal-detail)
+   Franja del estado, ficha del beneficiario con el valor y 6 datos en
+   tarjetas (3 × 2). Mide siempre lo mismo; los textos largos se cortan
+   con «…» y se leen completos al pasar el mouse.
+   ============================================================ */
+#modal-detail .modal-box.pg-det-box {
+    width: min(960px, calc(100vw - 32px)); max-width: min(960px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px);
+    display: flex; flex-direction: column; overflow: hidden;
+}
+#modal-detail .pg-det-box > :is(.modal-header, .modal-footer) { flex-shrink: 0; }
+#modal-detail .pg-det-box > .modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 18px 22px; }
+#modal-detail #detail-content { display: flex; flex-direction: column; gap: 14px; }
+
+/* Franja del estado */
+#modal-detail .pg-franja {
+    --tono: var(--erp-muted); --tono-bg: var(--erp-subtle); --tono-ink: var(--erp-strong);
+    display: flex; align-items: center; gap: 12px; box-sizing: border-box; height: 58px; padding: 0 16px;
+    border-radius: 12px; background: var(--tono-bg); border-left: 4px solid var(--tono);
+}
+#modal-detail .pg-franja.ok   { --tono: var(--erp-success-strong); --tono-bg: var(--erp-success-bg); --tono-ink: var(--erp-success-ink); }
+#modal-detail .pg-franja.warn { --tono: var(--erp-warning-strong); --tono-bg: var(--erp-warning-bg); --tono-ink: var(--erp-warning-ink); }
+#modal-detail .pg-franja.bad  { --tono: var(--erp-danger-strong);  --tono-bg: var(--erp-danger-bg);  --tono-ink: var(--erp-danger-ink); }
+#modal-detail .pg-franja > i { font-size: 19px; color: var(--tono); flex-shrink: 0; }
+#modal-detail .pg-franja > div { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-detail .pg-franja b { font-size: 14px; font-weight: 700; color: var(--tono-ink); }
+#modal-detail .pg-franja span { font-size: 12.5px; color: var(--tono-ink); opacity: .9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Ficha: beneficiario y valor */
+#modal-detail .pg-ficha {
+    display: flex; align-items: center; gap: 14px; box-sizing: border-box; height: 84px; padding: 0 18px;
+    border: 1px solid var(--erp-line); border-radius: 14px;
+}
+#modal-detail .pg-ficha-ico {
+    width: 46px; height: 46px; flex-shrink: 0; display: grid; place-items: center; border-radius: 13px;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 19px;
+}
+#modal-detail .pg-ficha-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-detail .pg-ficha-info small,
+#modal-detail .pg-ficha-valor small,
+#modal-detail .pg-dato small { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted); }
+#modal-detail .pg-ficha-info b { font-size: 18px; font-weight: 800; color: var(--erp-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#modal-detail .pg-ficha-info span { font-size: 12px; color: var(--erp-muted); font-variant-numeric: tabular-nums; }
+#modal-detail .pg-ficha-valor {
+    flex-shrink: 0; display: grid; grid-template-columns: auto auto; align-items: center; column-gap: 10px;
+    padding-left: 18px; border-left: 1px solid var(--erp-line); text-align: right;
+}
+#modal-detail .pg-ficha-valor small { grid-column: 1 / -1; }
+#modal-detail .pg-ficha-valor b { font-size: 22px; font-weight: 800; color: var(--erp-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Datos en tarjetas */
+#modal-detail .pg-datos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+#modal-detail .pg-dato {
+    display: flex; align-items: center; gap: 11px; box-sizing: border-box; height: 60px; padding: 0 14px; min-width: 0;
+    border: 1px solid var(--erp-line); border-radius: 12px;
+}
+#modal-detail .pg-dato-ico {
+    width: 32px; height: 32px; flex-shrink: 0; display: grid; place-items: center; border-radius: 10px;
+    background: var(--erp-subtle); color: var(--erp-sub); font-size: 13px;
+}
+#modal-detail .pg-dato > div { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#modal-detail .pg-dato b { font-size: 13px; font-weight: 700; color: var(--erp-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 760px) {
+    #modal-detail .pg-det-box > .modal-body { padding: 16px; }
+    #modal-detail .pg-franja { height: auto; padding: 10px 14px; }
+    #modal-detail .pg-franja span { white-space: normal; }
+    #modal-detail .pg-ficha { height: auto; flex-wrap: wrap; padding: 14px; }
+    #modal-detail .pg-ficha-valor { flex-basis: 100%; padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--erp-line); text-align: left; grid-template-columns: auto 1fr; justify-items: start; }
+    #modal-detail .pg-ficha-valor b { font-size: 20px; }
+    #modal-detail .pg-datos { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    #modal-detail .pg-dato { padding: 0 10px; gap: 9px; }
+    #modal-detail .pg-dato-ico { display: none; }
 }
 
-.erp-modal .import-resumen-label {
-    font-size: 10px; font-weight: 700;
-    text-transform: uppercase; letter-spacing: 0.5px;
-    color: var(--erp-muted);
-}
-
-.erp-modal .import-resumen-item.ok  .import-resumen-label { color: var(--erp-success-strong); }
-.erp-modal .import-resumen-item.bad .import-resumen-label { color: var(--erp-danger-ink); }
-
-.erp-modal .import-resumen-valor {
-    font-size: 24px; font-weight: 800;
-    color: var(--erp-strong);
-    line-height: 1.1;
-}
-
-.erp-modal .import-resumen-item.ok  .import-resumen-valor { color: var(--erp-success-strong); }
-.erp-modal .import-resumen-item.bad .import-resumen-valor { color: var(--erp-danger-ink); }
-
-/* ---- Contenedor con scroll de las filas del archivo ---- */
-.erp-modal .import-list {
-    max-height: 320px;
-    overflow-y: auto;
-    border: 1px solid var(--erp-line);
-    border-radius: 16px;
-    padding: 8px;
-    background: var(--erp-surface);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-}
-
-.erp-modal .import-vacio {
-    text-align: center;
-    padding: 28px 12px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--erp-muted);
-}
-
-/* ---- Cada fila leída del archivo ---- */
-.erp-modal .import-row {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    align-items: center;
-    gap: 12px;
-    padding: 10px 12px;
-    border-radius: 12px;
-    transition: background 0.15s;
-}
-
-.erp-modal .import-row.valida:hover { background: var(--erp-subtle); }
-.erp-modal .import-row.invalida { background: color-mix(in srgb, var(--erp-danger-bg) 55%, var(--erp-surface)); }
-.erp-modal .import-row.invalida:hover { background: var(--erp-danger-bg); }
-
-.erp-modal .import-row-icon {
-    width: 26px; height: 26px;
-    border-radius: 50%;
-    display: flex; align-items: center; justify-content: center;
-    font-size: 11px;
-    flex-shrink: 0;
-}
-
-.erp-modal .import-row.valida   .import-row-icon { background: var(--erp-success-bg); color: var(--erp-success-strong); }
-.erp-modal .import-row.invalida .import-row-icon { background: color-mix(in srgb, var(--erp-danger) 30%, var(--erp-surface)); color: var(--erp-danger-ink); }
-
-.erp-modal .import-row-info {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-}
-
-.erp-modal .import-row-pago {
-    font-size: 12.5px; font-weight: 700;
-    color: var(--erp-text); line-height: 1.35;
-}
-
-.erp-modal .import-row-meta {
-    font-size: 11px;
-    color: var(--erp-muted);
-    line-height: 1.4;
-    word-break: break-word;
-}
-
-.erp-modal .import-row.invalida .import-row-pago { color: var(--erp-danger-ink); }
-.erp-modal .import-row.invalida .import-row-meta { color: var(--erp-danger-ink); font-weight: 600; }
-
-/* ============================================
-   MOTIVO DE RECHAZO (modal detalle)
-   ============================================ */
-.erp-modal .motivo-rechazo {
-    display: flex; align-items: flex-start; gap: 10px;
-    background: var(--erp-danger-bg);
-    border: 1px solid color-mix(in srgb, var(--erp-danger) 30%, var(--erp-surface));
-    border-radius: 12px;
-    padding: 14px 16px;
-    margin-bottom: 20px;
-}
-
-.erp-modal .motivo-rechazo i { color: var(--erp-danger-strong); font-size: 15px; margin-top: 1px; flex-shrink: 0; }
-
-.erp-modal .motivo-rechazo-texto {
-    display: flex; flex-direction: column; gap: 3px; min-width: 0;
-}
-
-.erp-modal .motivo-rechazo-label {
-    font-size: 10px; font-weight: 700;
-    text-transform: uppercase; letter-spacing: 0.5px;
-    color: var(--erp-danger-ink);
-}
-
-.erp-modal .motivo-rechazo-valor {
-    font-size: 13px; font-weight: 600; color: var(--erp-danger-ink);
-    line-height: 1.45;
-}
-
-
-@media (max-width: 768px) {
-    .erp-modal .import-resumen-valor { font-size: 19px; }
-    .erp-modal .import-resumen-label { font-size: 9px; }
-}
 #mod-historial .filter-dates-sep { color: var(--erp-muted); font-size: 12px; }
 @media (max-width: 640px) { #mod-historial .filter-dates label { display: inline; } #mod-historial .filter-dates-sep { display: none; } }
+
+/* ============================================================
+   ALERTA DE INCONSISTENCIAS
+   La respuesta del banco trae una cuenta, un valor o un documento
+   distinto al del ERP: esas líneas no se dieron por pagadas.
+   ============================================================ */
+#modal-alerta-inc .modal-box.inc-box {
+    width: min(960px, calc(100vw - 32px)); max-width: min(960px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px);
+    display: flex; flex-direction: column; overflow: hidden;
+}
+#modal-alerta-inc .inc-box > :is(.modal-header, .modal-footer) { flex-shrink: 0; }
+#modal-alerta-inc .inc-body {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    display: flex; flex-direction: column; gap: 18px;
+    padding: 20px 22px; background: var(--erp-surface);
+}
+
+/* Qué pasó */
+#modal-alerta-inc .inc-intro {
+    display: flex; align-items: flex-start; gap: 14px; padding: 14px 16px;
+    border: 1px solid color-mix(in srgb, var(--erp-danger) 30%, var(--erp-surface)); border-left: 4px solid var(--erp-danger-strong);
+    border-radius: 14px;
+}
+#modal-alerta-inc .inc-intro-ico {
+    width: 40px; height: 40px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-danger-bg); color: var(--erp-danger-strong); font-size: 17px;
+}
+#modal-alerta-inc .inc-intro > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+#modal-alerta-inc .inc-intro b { font-size: 14px; font-weight: 700; color: var(--erp-danger-ink); }
+#modal-alerta-inc .inc-intro > div > span { font-size: 12.5px; line-height: 1.5; color: var(--erp-sub); }
+
+/* Secciones */
+#modal-alerta-inc .inc-seccion { display: flex; flex-direction: column; gap: 10px; }
+#modal-alerta-inc .inc-seccion[hidden] { display: none; }
+#modal-alerta-inc .inc-seccion-titulo {
+    display: flex; align-items: center; gap: 8px; margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--erp-line);
+    font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--erp-strong);
+}
+#modal-alerta-inc .inc-seccion-titulo i { color: var(--erp-primary); }
+
+/* Aviso: posible archivo modificado */
+#modal-alerta-inc .inc-aviso {
+    display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px; border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--erp-warning) 45%, var(--erp-surface)); color: var(--erp-warning-ink);
+}
+#modal-alerta-inc .inc-aviso i { margin-top: 2px; color: var(--erp-warning-strong); }
+#modal-alerta-inc .inc-aviso p { margin: 0; font-size: 12.5px; line-height: 1.5; }
+#modal-alerta-inc .inc-aviso strong { font-weight: 700; }
+
+/* Una tarjeta por dato que no coincide */
+#modal-alerta-inc .inc-lista { display: flex; flex-direction: column; gap: 10px; }
+#modal-alerta-inc .inc-item { padding: 12px 14px; border: 1px solid var(--erp-line); border-radius: 14px; }
+#modal-alerta-inc .inc-item-cab { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+#modal-alerta-inc .inc-item-quien { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#modal-alerta-inc .inc-item-quien b { font-size: 13px; font-weight: 700; line-height: 1.35; color: var(--erp-strong); overflow-wrap: anywhere; }
+#modal-alerta-inc .inc-item-quien small { font-size: 11.5px; color: var(--erp-muted); }
+#modal-alerta-inc .inc-campo {
+    flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    background: var(--erp-soft); color: var(--erp-primary); font-size: 11.5px; font-weight: 700; white-space: nowrap;
+}
+#modal-alerta-inc .inc-campo i { font-size: 10.5px; }
+
+#modal-alerta-inc .inc-comparar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; gap: 8px; }
+#modal-alerta-inc .inc-valor {
+    display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--erp-line);
+}
+#modal-alerta-inc .inc-valor small { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--erp-muted); }
+#modal-alerta-inc .inc-valor b {
+    font-size: 15px; font-weight: 800; color: var(--erp-strong); overflow-wrap: anywhere;
+    font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; font-variant-numeric: tabular-nums;
+}
+#modal-alerta-inc .inc-valor b.vacio { font-family: var(--erp-font); font-weight: 600; font-style: italic; color: var(--erp-muted); }
+#modal-alerta-inc .inc-valor.banco { border-color: color-mix(in srgb, var(--erp-danger) 35%, var(--erp-surface)); }
+#modal-alerta-inc .inc-valor.banco small,
+#modal-alerta-inc .inc-valor.banco b:not(.vacio) { color: var(--erp-danger-ink); }
+#modal-alerta-inc .inc-distinto {
+    align-self: center; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%;
+    background: var(--erp-danger-bg); color: var(--erp-danger-strong); font-size: 15px; font-weight: 800;
+}
+
+#modal-alerta-inc .inc-nota { display: flex; align-items: flex-start; gap: 7px; margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--erp-muted); }
+#modal-alerta-inc .inc-nota i { margin-top: 2px; }
+
+/* (01-dic) Pestañas: datos que no coinciden / otros problemas */
+#modal-alerta-inc .inc-tabs { display: flex; gap: 4px; margin-bottom: -8px; border-bottom: 1px solid var(--erp-line); flex-shrink: 0; }
+#modal-alerta-inc .inc-tab {
+    display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; margin-bottom: -1px; cursor: pointer;
+    background: none; border: 0; border-bottom: 3px solid transparent;
+    font: 600 13.5px var(--erp-font); color: var(--erp-sub); transition: color .2s, border-color .2s;
+}
+#modal-alerta-inc .inc-tab[hidden] { display: none; }
+#modal-alerta-inc .inc-tab > i { font-size: 12px; }
+#modal-alerta-inc .inc-tab:hover { color: var(--erp-primary); }
+#modal-alerta-inc .inc-tab.activa { color: var(--erp-primary); border-bottom-color: var(--erp-primary); }
+#modal-alerta-inc .inc-tab:focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 2px; border-radius: 8px 8px 0 0; }
+#modal-alerta-inc .inc-tab-cnt {
+    min-width: 22px; padding: 1px 8px; border-radius: 20px; text-align: center;
+    background: var(--erp-danger-bg); color: var(--erp-danger-ink); font-size: 11px; font-weight: 700;
+}
+#modal-alerta-inc .inc-otros-titulo { display: none; }   /* la pestaña ya lo dice */
+#modal-alerta-inc .inc-otros-vacio { visibility: hidden; }
+
+/* Pie: paginador (izquierda) y botón (derecha) */
+#modal-alerta-inc .modal-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+
+/* Otros problemas */
+#modal-alerta-inc .inc-otros { margin: 0; padding: 0; list-style: none; border: 1px solid var(--erp-line); border-radius: 12px; }
+#modal-alerta-inc .inc-otros li {
+    display: flex; align-items: flex-start; gap: 9px; padding: 9px 14px;
+    font-size: 12.5px; line-height: 1.45; color: var(--erp-text);
+}
+#modal-alerta-inc .inc-otros li + li { border-top: 1px solid var(--erp-line); }
+#modal-alerta-inc .inc-otros li i { margin-top: 3px; font-size: 11px; color: var(--erp-danger-strong); }
+
+/* (01-dic) Tamaño fijo en pantallas grandes: el contenido de las dos pestañas mide lo mismo */
+@media (min-width: 761px) {
+    #modal-alerta-inc .inc-body { gap: 14px; padding: 16px 22px 14px; }
+    #modal-alerta-inc .inc-intro { box-sizing: border-box; height: 72px; align-items: center; padding: 0 16px; flex-shrink: 0; }
+    #modal-alerta-inc .inc-seccion { box-sizing: border-box; height: 284px; gap: 8px; flex-shrink: 0; }
+    #modal-alerta-inc .inc-aviso { box-sizing: border-box; height: 38px; align-items: center; padding: 0 14px; flex-shrink: 0; }
+    #modal-alerta-inc .inc-aviso i { margin-top: 0; }
+    #modal-alerta-inc .inc-aviso p { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #modal-alerta-inc .inc-lista { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 98px; align-content: start; gap: 8px; height: 204px; }
+    #modal-alerta-inc .inc-item { box-sizing: border-box; height: 98px; padding: 10px 12px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+    #modal-alerta-inc .inc-item-cab { align-items: center; margin-bottom: 0; }
+    #modal-alerta-inc .inc-item-quien { flex-direction: row; align-items: baseline; gap: 8px; }
+    #modal-alerta-inc .inc-item-quien b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+    #modal-alerta-inc .inc-item-quien small { flex-shrink: 0; }
+    #modal-alerta-inc .inc-valor { padding: 6px 10px; gap: 1px; }
+    #modal-alerta-inc .inc-valor b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+    #modal-alerta-inc .inc-nota { height: 18px; align-items: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+    #modal-alerta-inc .inc-nota i { margin-top: 0; }
+    #modal-alerta-inc .inc-otros { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; }
+    #modal-alerta-inc .inc-otros li { box-sizing: border-box; height: calc(100% / 6); flex: 0 0 calc(100% / 6); align-items: center; padding: 0 14px; }
+    #modal-alerta-inc .inc-otros li i { margin-top: 0; }
+    #modal-alerta-inc .inc-otros li span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+
+@media (max-width: 760px) {
+    #modal-alerta-inc .inc-otros-vacio { display: none; }
+    #modal-alerta-inc .cxpn-emp-pag-slot { flex-basis: 100%; margin-right: 0; }
+    #modal-alerta-inc .inc-tab { flex: 1 1 0; justify-content: center; gap: 6px; padding: 9px 6px; font-size: 12.5px; white-space: nowrap; }
+    #modal-alerta-inc .inc-tab > i { display: none; }
+}
+
+@media (max-width: 560px) {
+    #modal-alerta-inc .inc-body { padding: 16px; }
+    #modal-alerta-inc .inc-item-cab { flex-direction: column; gap: 6px; }
+    #modal-alerta-inc .inc-comparar { grid-template-columns: minmax(0, 1fr); }
+    #modal-alerta-inc .inc-distinto { display: none; }
+}
