@@ -744,3 +744,14 @@ EXCEPTION
 END;
 $BODY$
 LANGUAGE PLPGSQL;
+
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- (04-dic) COMPROBANTES CONTABLES DE TESORERÍA: SIN FUNCIONES DE BORRADO, A PROPÓSITO
+--   Los comprobantes y sus líneas nunca se borran (lo impiden los triggers de la
+--   sección 12 de triggers_tescxp.sql) ni se anulan: si uno está errado, se
+--   envía y se REVIERTE en Contabilidad (fun_revertir_comprobante_tescxp, en
+--   fun_updates_tescxp.sql); después se genera de nuevo.
+--   Para quitar la cuenta propia de una cuenta bancaria se usa
+--   fun_update_cta_empresa_contab_tescxp con la cuenta vacía.
+--------------------------------------------------------------------------------------------------------------------------------------

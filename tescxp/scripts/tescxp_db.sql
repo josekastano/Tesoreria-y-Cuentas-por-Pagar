@@ -1,3 +1,11 @@
+-- (04-dic) Comprobantes contables: dependen de las tablas de abajo, se borran primero
+DROP TABLE IF EXISTS tab_det_comprobantes_tescxp;
+DROP TABLE IF EXISTS tab_enc_comprobantes_tescxp;
+DROP TABLE IF EXISTS tab_pagos_contab_tescxp;
+DROP TABLE IF EXISTS tab_tipos_pago_contab_tescxp;
+DROP TABLE IF EXISTS tab_ctas_empresa_contab_tescxp;
+DROP TABLE IF EXISTS tab_cuentas_contab_tescxp;
+
 DROP TABLE IF EXISTS tab_inconsistencias_respuesta;
 DROP TABLE IF EXISTS tab_descargas_archivo_plano;
 
@@ -609,9 +617,233 @@ CREATE TABLE tab_inconsistencias_respuesta
 );
 CREATE INDEX idx_inconsistencias_archivo ON tab_inconsistencias_respuesta(id_archivo_plano);
 
+--------------------------------------------------------------------------------------------------------------------------------------
+-- COMPROBANTES CONTABLES DE TESORERÍA (04-dic-2026)
+--------------------------------------------------------------------------------------------------------------------------------------
+-- Guía «Comprobantes contables de cada módulo». Cuando el banco APRUEBA un pago
+-- (estado_pago = 2 en tab_pagos_cxp / tab_pagos_nomina / tab_pagos_inversion),
+-- Tesorería genera su comprobante y el jefe lo envía a Contabilidad.
+--   Pago a proveedores  tipo 3  (Comprobante de egreso)   D 220505 proveedor  / C banco
+--   Pago de nómina      tipo 26 (Pago de nómina)          D 250505 empleado   / C banco
+--   Pago a inversores   tipo 3  (Comprobante de egreso)   D capital + interés / C retención + banco
+-- Las funciones están en fun_inserts_tescxp.sql y fun_updates_tescxp.sql y los
+-- triggers en triggers_tescxp.sql. Las cuentas sugeridas se llenan solo si el PUC
+-- ya está cargado (datos iniciales de Contabilidad); si no, quedan vacías y se
+-- eligen en Parámetros de Tesorería › Cuentas PUC.
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 23: CUENTAS CONTABLES DEL COMPROBANTE (una por concepto)
+--------------------------------------------------------------------------------------------------------------------------------------
+--   BANCO        Bancos (cuenta general): sale el dinero          naturaleza débito  · 111005
+--   PROVEEDOR    Proveedores por pagar (con el NIT)               naturaleza crédito · 220505
+--   NOMINA       Salarios por pagar (con el documento)            naturaleza crédito · 250505
+--   INV_CAPITAL  Capital que se le devuelve al inversor           naturaleza crédito · 219505
+--   INV_INTERES  Intereses del inversor (gasto o por pagar)       débito 5305 / crédito 2335 · 530520
+--   INV_RETEFTE  Retención en la fuente sobre los intereses       naturaleza crédito · 236535
+CREATE TABLE tab_cuentas_contab_tescxp
+(
+    id_concepto         VARCHAR(12)     NOT NULL,                                                       -- Concepto del comprobante (regla: chk_concepto_contab_tescxp)
+    nom_concepto        VARCHAR(60)     NOT NULL CHECK(LENGTH(TRIM(nom_concepto)) >= 3),                -- Nombre que se muestra en Parámetros
+    val_orden           DECIMAL(2,0)    NOT NULL CHECK(val_orden >= 1 AND val_orden <= 99),             -- Orden en pantalla
+    ind_natura          BOOLEAN         NOT NULL,                                                       -- Naturaleza esperada de la cuenta: TRUE = débito / FALSE = crédito
+    id_nivel            DECIMAL(1,0)    NULL,                                                           -- Nivel de la cuenta en el PUC (parte de su llave)
+    id_cod_puc          VARCHAR(20)     NULL,                                                           -- Cuenta del PUC (NULL = sin configurar)
+
+    PRIMARY KEY (id_concepto),
+    CONSTRAINT chk_concepto_contab_tescxp CHECK(id_concepto IN ('BANCO','PROVEEDOR','NOMINA','INV_CAPITAL','INV_INTERES','INV_RETEFTE')),
+    CONSTRAINT chk_cuenta_completa_tescxp CHECK((id_nivel IS NULL) = (id_cod_puc IS NULL)),
+    CONSTRAINT fk_cuenta_contab_tescxp FOREIGN KEY (id_nivel, id_cod_puc) REFERENCES tab_puc(id_nivel, id_cod_puc)
+);
+
+-- Las 6 filas, con la cuenta sugerida solo si ya existe en el PUC y se puede usar
+-- (activa, sin borrar y sin subcuentas). PROVEEDOR sugiere la que usa Compras.
+DO $$
+DECLARE
+    wwcta_compras   VARCHAR(20);
+BEGIN
+    IF to_regclass('tab_cuentas_contab_compras') IS NOT NULL THEN
+        EXECUTE 'SELECT a.id_cod_puc FROM tab_cuentas_contab_compras AS a WHERE a.id_concepto = ''PROVEEDOR'''
+           INTO wwcta_compras;
+    END IF;
+
+    INSERT INTO tab_cuentas_contab_tescxp (id_concepto, nom_concepto, val_orden, ind_natura, id_nivel, id_cod_puc)
+    SELECT a.id_concepto, a.nom_concepto, a.val_orden, a.ind_natura, b.id_nivel, b.id_cod_puc
+    FROM (VALUES ('BANCO',       'Bancos (cuenta general)',                 1, TRUE,  '111005'),
+                 ('PROVEEDOR',   'Proveedores por pagar',                   2, FALSE, COALESCE(wwcta_compras, '220505')),
+                 ('NOMINA',      'Salarios por pagar',                      3, FALSE, '250505'),
+                 ('INV_CAPITAL', 'Capital por devolver a inversores',       4, FALSE, '219505'),
+                 ('INV_INTERES', 'Intereses de los inversores',             5, TRUE,  '530520'),
+                 ('INV_RETEFTE', 'Retención en la fuente de los intereses', 6, FALSE, '236535'))
+         AS a(id_concepto, nom_concepto, val_orden, ind_natura, cod_sugerido)
+    LEFT JOIN tab_puc AS b ON b.id_cod_puc = a.cod_sugerido AND b.ind_estado = TRUE AND b.ind_borrado = FALSE
+                          AND NOT EXISTS (SELECT 1 FROM tab_puc AS c WHERE c.cod_superior = b.id_cod_puc AND c.ind_borrado = FALSE);
+END $$;
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 24: CUENTA DEL PUC DE CADA CUENTA BANCARIA DE LA EMPRESA (opcional)
+--------------------------------------------------------------------------------------------------------------------------------------
+-- Sin fila: se usa la cuenta general BANCO. Sirve para que la conciliación bancaria
+-- de Contabilidad (que es por cuenta del PUC) cuadre cuenta por cuenta.
+CREATE TABLE tab_ctas_empresa_contab_tescxp
+(
+    id_empresa          VARCHAR(10)     NOT NULL,                                                       -- Empresa (tab_ctas_empresa)
+    cta_empresa         VARCHAR(16)     NOT NULL,                                                       -- Cuenta bancaria de la empresa
+    id_nivel            DECIMAL(1,0)    NOT NULL,                                                       -- Nivel de la cuenta en el PUC
+    id_cod_puc          VARCHAR(20)     NOT NULL,                                                       -- Cuenta del PUC (1110 o 1120) de esa cuenta bancaria
+
+    PRIMARY KEY (id_empresa, cta_empresa),
+    CONSTRAINT fk_cta_empresa_contab_tescxp FOREIGN KEY (id_empresa, cta_empresa) REFERENCES tab_ctas_empresa(id_empresa, cta_empresa),
+    CONSTRAINT fk_cta_empresa_puc_tescxp    FOREIGN KEY (id_nivel, id_cod_puc)     REFERENCES tab_puc(id_nivel, id_cod_puc)
+);
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 25: QUÉ PAGOS CONTABILIZA TESORERÍA Y CON QUÉ TIPO DE COMPROBANTE
+--------------------------------------------------------------------------------------------------------------------------------------
+-- El tipo es fijo (lo valida la regla). Sin llave foránea a tab_tip_comprobantes a
+-- propósito: así este archivo corre aunque Contabilidad aún no haya cargado sus tipos
+-- (la llave está en tab_enc_comprobantes_tescxp, que se llena después).
+-- ind_genera = FALSE: otro módulo ya registra ese pago en Contabilidad.
+CREATE TABLE tab_tipos_pago_contab_tescxp
+(
+    tip_pago            CHAR(3)         NOT NULL,                                                       -- CXP proveedores · NOM nómina · INV inversores
+    nom_tipo            VARCHAR(40)     NOT NULL CHECK(LENGTH(TRIM(nom_tipo)) >= 3),                    -- Nombre en pantalla
+    val_orden           DECIMAL(1,0)    NOT NULL,                                                       -- Orden en pantalla
+    id_tipcomprobante   SMALLINT        NOT NULL,                                                       -- Tipo de comprobante de Contabilidad
+    ind_genera          BOOLEAN         NOT NULL DEFAULT TRUE,                                          -- TRUE: Tesorería genera el comprobante al aprobarse el pago
+
+    PRIMARY KEY (tip_pago),
+    CONSTRAINT chk_tip_pago_contab_tescxp CHECK(tip_pago IN ('CXP', 'NOM', 'INV')),
+    CONSTRAINT chk_tipo_comp_pago_tescxp  CHECK((tip_pago = 'NOM' AND id_tipcomprobante = 26) OR
+                                                (tip_pago IN ('CXP', 'INV') AND id_tipcomprobante = 3))
+);
+
+INSERT INTO tab_tipos_pago_contab_tescxp (tip_pago, nom_tipo, val_orden, id_tipcomprobante, ind_genera)
+VALUES ('CXP', 'Pagos a proveedores', 1, 3,  TRUE),
+       ('NOM', 'Pagos de nómina',     2, 26, TRUE),
+       ('INV', 'Pagos a inversores',  3, 3,  TRUE);
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 26: PAGOS QUE VAN A CONTABILIDAD (cola y lote)
+--------------------------------------------------------------------------------------------------------------------------------------
+-- La llena un trigger cuando un pago queda APROBADO. Al final de esa transacción se le
+-- asigna su lote y se genera el comprobante (num_lote deja de ser NULL). Un LOTE = los
+-- pagos de un archivo plano aprobados en una misma importación = un comprobante
+-- (PAG-<archivo>-<lote>). No se borra ni se cambia después.
+-- id_pago es el de tab_pagos_cxp (CXP), tab_pagos_nomina (NOM) o tab_pagos_inversion (INV).
+CREATE TABLE tab_pagos_contab_tescxp
+(
+    tip_pago            CHAR(3)         NOT NULL CHECK(tip_pago IN ('CXP', 'NOM', 'INV')),              -- Tabla de pagos de origen
+    id_pago             DECIMAL(10,0)   NOT NULL CHECK(id_pago > 0),                                    -- Pago aprobado
+    id_archivo_plano    DECIMAL(10,0)   NOT NULL,                                                       -- Archivo plano del pago
+    num_lote            DECIMAL(3,0)    NULL CHECK(num_lote IS NULL OR num_lote > 0),                   -- Lote (NULL solo dentro de la transacción que lo aprobó)
+    fec_registro        TIMESTAMPTZ     NOT NULL DEFAULT CURRENT_TIMESTAMP,                             -- Cuándo se aprobó
+
+    PRIMARY KEY (tip_pago, id_pago),
+    FOREIGN KEY (id_archivo_plano) REFERENCES tab_enc_archivo_plano(id_archivo_plano)
+);
+CREATE INDEX idx_pagos_contab_tescxp_lote ON tab_pagos_contab_tescxp (id_archivo_plano, num_lote);
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 27: ENCABEZADO DE LOS COMPROBANTES DE TESORERÍA
+--------------------------------------------------------------------------------------------------------------------------------------
+-- Estados:  PENDIENTE → ENVIADO | RECHAZADO ; RECHAZADO → ENVIADO (reenvío) ;
+--           ENVIADO → REVERTIDO. No se anulan. REVERTIDO es final (se puede generar
+--           uno nuevo del mismo lote). Nada se borra (lo impiden los triggers).
+CREATE TABLE tab_enc_comprobantes_tescxp
+(
+    num_comprobante     DECIMAL(10,0)   NOT NULL CHECK(num_comprobante > 0),                            -- Numeración propia de Tesorería, por tipo
+    id_tipcomprobante   SMALLINT        NOT NULL CHECK(id_tipcomprobante IN (3, 26)),                   -- 3 Comprobante de egreso / 26 Pago de nómina
+    val_doc_origen      VARCHAR(40)     NOT NULL CHECK(val_doc_origen ~ '^PAG-[0-9]{6,10}-[0-9]{2,3}$'),-- Documento: PAG-000045-01 (archivo plano 45, lote 1)
+    tip_pago            CHAR(3)         NOT NULL CHECK(tip_pago IN ('CXP', 'NOM', 'INV')),              -- Qué se pagó: proveedores, nómina o inversores
+    id_archivo_plano    DECIMAL(10,0)   NOT NULL,                                                       -- Archivo plano de origen
+    num_lote            DECIMAL(3,0)    NOT NULL CHECK(num_lote > 0),                                   -- Lote del archivo
+    id_empresa          VARCHAR(10)     NOT NULL,                                                       -- Cuenta bancaria de la que salió el dinero
+    cta_empresa         VARCHAR(16)     NOT NULL,
+    val_beneficiario    VARCHAR(120)    NOT NULL CHECK(LENGTH(TRIM(val_beneficiario)) >= 3),            -- «Proveedor X» o «12 empleados» (para la lista)
+    cant_pagos          DECIMAL(5,0)    NOT NULL CHECK(cant_pagos > 0),                                 -- Pagos del lote
+    fecha_comprobante   DATE            NOT NULL,                                                       -- Fecha contable (fecha de pago del banco)
+    val_concepto        VARCHAR(200)    NOT NULL CHECK(LENGTH(TRIM(val_concepto)) >= 5),                -- Descripción
+    total_debe          DECIMAL(15,0)   NOT NULL CHECK(total_debe > 0),                                 -- Suma de débitos
+    total_haber         DECIMAL(15,0)   NOT NULL CHECK(total_haber > 0),                                -- Suma de créditos
+    ind_estado          VARCHAR(10)     NOT NULL DEFAULT 'PENDIENTE'
+                        CHECK(ind_estado IN ('PENDIENTE', 'ENVIADO', 'RECHAZADO', 'REVERTIDO')),-- Estado frente a Contabilidad
+    txt_motivo          VARCHAR(500)    NOT NULL DEFAULT '',                                            -- Motivo del rechazo o de la reversión
+    num_comp_contab     DECIMAL(10,0)   NULL,                                                           -- Número interno que asignó Contabilidad
+    num_oficial_contab  DECIMAL(10,0)   NULL,                                                           -- Número oficial que asignó Contabilidad
+    fec_envio           TIMESTAMPTZ     NULL,                                                           -- Cuándo se envió
+    usuario_envio       VARCHAR(50)     NULL,                                                           -- Quién lo envió
+    id_area             DECIMAL(5,0)    NULL,                                                           -- Área que elabora (la del usuario que lo generó)
+    usuario_crea        VARCHAR(50)     NOT NULL,                                                       -- Quién lo generó (quien importó la respuesta del banco)
+    fec_crea            TIMESTAMPTZ     NOT NULL DEFAULT CURRENT_TIMESTAMP,                             -- Cuándo se generó
+
+    PRIMARY KEY (num_comprobante, id_tipcomprobante),
+    FOREIGN KEY (id_tipcomprobante) REFERENCES tab_tip_comprobantes(id_tipcomprobante),
+    FOREIGN KEY (id_archivo_plano)  REFERENCES tab_enc_archivo_plano(id_archivo_plano),
+    FOREIGN KEY (id_area)           REFERENCES tab_areas(id_area),
+    FOREIGN KEY (usuario_crea)      REFERENCES tab_usuarios(id_usuario),
+    FOREIGN KEY (usuario_envio)     REFERENCES tab_usuarios(id_usuario),
+    CONSTRAINT chk_comp_tescxp_cuadre CHECK(total_debe = total_haber),                                  -- Débitos = créditos
+    CONSTRAINT chk_comp_tescxp_tipo CHECK(                                                              -- Nómina 26; proveedores e inversores 3
+        (tip_pago = 'NOM' AND id_tipcomprobante = 26) OR (tip_pago IN ('CXP', 'INV') AND id_tipcomprobante = 3)),
+    CONSTRAINT chk_comp_tescxp_envio CHECK(                                                             -- Datos del envío solo si se envió
+        (ind_estado IN ('ENVIADO', 'REVERTIDO')) =
+        (num_comp_contab IS NOT NULL AND num_oficial_contab IS NOT NULL AND fec_envio IS NOT NULL AND usuario_envio IS NOT NULL)),
+    CONSTRAINT chk_comp_tescxp_motivo CHECK(                                                            -- Rechazado y revertido dicen por qué
+        ind_estado NOT IN ('RECHAZADO', 'REVERTIDO') OR LENGTH(TRIM(txt_motivo)) >= 5)
+);
+-- Un documento (lote) tiene a lo sumo un comprobante vigente
+CREATE UNIQUE INDEX uq_comp_tescxp_doc_vigente ON tab_enc_comprobantes_tescxp (val_doc_origen)
+    WHERE ind_estado <> 'REVERTIDO';
+CREATE INDEX idx_comp_tescxp_estado_fecha ON tab_enc_comprobantes_tescxp (ind_estado, fecha_comprobante);
+CREATE INDEX idx_comp_tescxp_archivo      ON tab_enc_comprobantes_tescxp (id_archivo_plano, num_lote);
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- TABLA 28: LÍNEAS DE LOS COMPROBANTES DE TESORERÍA
+--------------------------------------------------------------------------------------------------------------------------------------
+CREATE TABLE tab_det_comprobantes_tescxp
+(
+    num_comprobante     DECIMAL(10,0)   NOT NULL,                                                       -- Comprobante
+    id_tipcomprobante   SMALLINT        NOT NULL,                                                       -- Tipo
+    num_linea           SMALLINT        NOT NULL CHECK(num_linea > 0),                                  -- Número de línea
+    id_nivel            DECIMAL(1,0)    NOT NULL,                                                       -- Nivel de la cuenta (parte de la llave del PUC)
+    id_cod_puc          VARCHAR(20)     NOT NULL,                                                       -- Cuenta auxiliar del PUC
+    descrip_det_comp    VARCHAR(200)    NOT NULL DEFAULT '',                                            -- Descripción de la línea
+    valor_debito        DECIMAL(15,0)   NOT NULL DEFAULT 0 CHECK(valor_debito >= 0),                    -- Débito
+    valor_credito       DECIMAL(15,0)   NOT NULL DEFAULT 0 CHECK(valor_credito >= 0),                   -- Crédito
+    id_tercero          VARCHAR(10)     NULL,                                                           -- Tercero (obligatorio si la cuenta lo pide)
+    id_area             DECIMAL(5,0)    NULL,                                                           -- Área (en las líneas de gasto)
+
+    PRIMARY KEY (num_comprobante, id_tipcomprobante, num_linea),
+    FOREIGN KEY (num_comprobante, id_tipcomprobante) REFERENCES tab_enc_comprobantes_tescxp(num_comprobante, id_tipcomprobante),
+    FOREIGN KEY (id_nivel, id_cod_puc) REFERENCES tab_puc(id_nivel, id_cod_puc),
+    FOREIGN KEY (id_tercero)           REFERENCES tab_terceros(id_tercero),
+    FOREIGN KEY (id_area)              REFERENCES tab_areas(id_area),
+    CONSTRAINT chk_det_comp_tescxp_valor CHECK(                                                         -- Débito o crédito, nunca las dos ni ninguna
+        (valor_debito > 0 AND valor_credito = 0) OR (valor_debito = 0 AND valor_credito > 0))
+);
+
 -----------------------------------------------------------------
 -- CREACIÓN DE TRIGGERS PARA AUDITORIAS TABLAS TESORERÍA Y CXP --
 -----------------------------------------------------------------
+-- (04-dic) Comprobantes contables
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_det_comprobantes_tescxp
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_enc_comprobantes_tescxp
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_pagos_contab_tescxp
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_tipos_pago_contab_tescxp
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_ctas_empresa_contab_tescxp
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
+CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_cuentas_contab_tescxp
+FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
+
 CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_inconsistencias_respuesta
 FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
 

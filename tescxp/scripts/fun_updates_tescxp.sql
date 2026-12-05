@@ -10,6 +10,15 @@ BEGIN
     FOR r IN SELECT oid::regprocedure AS fn
                FROM pg_proc
               WHERE proname IN ('fun_update_motivos_rechazo',
+                                -- (04-dic) comprobantes contables
+                                'fun_update_cuentas_contab_tescxp',
+                                'fun_update_cta_empresa_contab_tescxp',
+                                'fun_update_tipo_pago_contab_tescxp',
+                                'fun_anular_comprobante_tescxp',   -- ya no existe: los comprobantes no se anulan
+                                'fun_sincronizar_comprobantes_tescxp',
+                                'fun_enviar_comprobantes_tescxp',
+                                'fun_revertir_comprobante_tescxp',
+
                                 'fun_update_festivos',
                                 'fun_update_enc_caja_menor',
                                 'fun_update_det_caja_menor',
@@ -1082,4 +1091,334 @@ EXCEPTION
         RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, SQLERRM);
 END;
 $BODY$
+LANGUAGE PLPGSQL;
+
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- (04-dic) COMPROBANTES CONTABLES DE TESORERÍA
+--   Parámetros › Cuentas PUC:
+--     fun_update_cuentas_contab_tescxp       cuenta de un concepto
+--     fun_update_cta_empresa_contab_tescxp   cuenta de una cuenta bancaria ('' = usar la general)
+--     fun_update_tipo_pago_contab_tescxp     enciende o apaga un tipo de pago
+--   Pantalla Comprobantes Contables:
+--     fun_sincronizar_comprobantes_tescxp    los que Contabilidad devolvió pasan a REVERTIDO
+--     fun_enviar_comprobantes_tescxp         envía los pendientes y rechazados (módulo 'tescxp')
+--     fun_revertir_comprobante_tescxp        pide a Contabilidad la reversión de uno ENVIADO
+-- Clave de advisory lock: 930027 envío.
+--------------------------------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fun_update_cuentas_contab_tescxp(
+    wid_concepto    tab_cuentas_contab_tescxp.id_concepto%TYPE,
+    wid_cod_puc     tab_cuentas_contab_tescxp.id_cod_puc%TYPE
+) RETURNS BOOLEAN AS
+$$
+BEGIN
+    wid_cod_puc := NULLIF(TRIM(wid_cod_puc), '');
+
+    -- Valida (si no sirve, lanza el motivo)
+    PERFORM fun_validar_cuenta_contab_tescxp(wid_concepto, wid_cod_puc);
+
+    UPDATE tab_cuentas_contab_tescxp
+       SET id_nivel   = (SELECT a.id_nivel FROM tab_puc AS a WHERE a.id_cod_puc = wid_cod_puc AND a.ind_borrado = FALSE),
+           id_cod_puc = wid_cod_puc
+    WHERE id_concepto = wid_concepto
+      AND id_cod_puc IS DISTINCT FROM wid_cod_puc;
+
+    RETURN TRUE;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
+LANGUAGE PLPGSQL;
+
+CREATE OR REPLACE FUNCTION fun_update_cta_empresa_contab_tescxp(
+    wid_empresa     tab_ctas_empresa_contab_tescxp.id_empresa%TYPE,
+    wcta_empresa    tab_ctas_empresa_contab_tescxp.cta_empresa%TYPE,
+    wid_cod_puc     tab_ctas_empresa_contab_tescxp.id_cod_puc%TYPE
+) RETURNS BOOLEAN AS
+$$
+BEGIN
+    -- NULIDAD Y EXISTENCIA
+    IF wid_empresa IS NULL OR wcta_empresa IS NULL THEN
+        RAISE EXCEPTION 'Falta la cuenta bancaria de la empresa';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM tab_ctas_empresa AS a
+                   WHERE a.id_empresa = wid_empresa AND a.cta_empresa = wcta_empresa) THEN
+        RAISE EXCEPTION 'La cuenta bancaria % no existe en Cuentas de la empresa', wcta_empresa;
+    END IF;
+
+    wid_cod_puc := NULLIF(TRIM(wid_cod_puc), '');
+
+    -- Vacía: usa la general
+    IF wid_cod_puc IS NULL THEN
+        DELETE FROM tab_ctas_empresa_contab_tescxp
+         WHERE id_empresa = wid_empresa AND cta_empresa = wcta_empresa;
+        RETURN TRUE;
+    END IF;
+
+    -- Misma regla que la cuenta general BANCO
+    PERFORM fun_validar_cuenta_contab_tescxp('BANCO', wid_cod_puc);
+
+    INSERT INTO tab_ctas_empresa_contab_tescxp (id_empresa, cta_empresa, id_nivel, id_cod_puc)
+    SELECT wid_empresa, wcta_empresa, b.id_nivel, b.id_cod_puc
+      FROM tab_puc AS b
+     WHERE b.id_cod_puc = wid_cod_puc AND b.ind_borrado = FALSE
+    ON CONFLICT (id_empresa, cta_empresa) DO UPDATE
+       SET id_nivel   = EXCLUDED.id_nivel,
+           id_cod_puc = EXCLUDED.id_cod_puc
+     WHERE tab_ctas_empresa_contab_tescxp.id_cod_puc IS DISTINCT FROM EXCLUDED.id_cod_puc;
+
+    RETURN TRUE;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
+LANGUAGE PLPGSQL;
+
+CREATE OR REPLACE FUNCTION fun_update_tipo_pago_contab_tescxp(
+    wtip_pago       tab_tipos_pago_contab_tescxp.tip_pago%TYPE,
+    wind_genera     tab_tipos_pago_contab_tescxp.ind_genera%TYPE
+) RETURNS BOOLEAN AS
+$$
+BEGIN
+    IF wtip_pago IS NULL OR wind_genera IS NULL THEN
+        RAISE EXCEPTION 'Faltan el tipo de pago o si genera comprobante';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS a WHERE a.tip_pago = wtip_pago) THEN
+        RAISE EXCEPTION 'El tipo de pago % no existe', wtip_pago;
+    END IF;
+
+    UPDATE tab_tipos_pago_contab_tescxp
+       SET ind_genera = wind_genera
+     WHERE tip_pago = wtip_pago
+       AND ind_genera IS DISTINCT FROM wind_genera;
+
+    RETURN TRUE;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
+LANGUAGE PLPGSQL;
+
+
+CREATE OR REPLACE FUNCTION fun_sincronizar_comprobantes_tescxp()
+RETURNS INTEGER AS
+$$
+DECLARE
+    wwactualizados  INTEGER := 0;
+BEGIN
+    UPDATE tab_enc_comprobantes_tescxp AS c
+       SET ind_estado = 'REVERTIDO',
+           txt_motivo = LEFT(COALESCE(NULLIF(TRIM(SUBSTRING(r.val_concepto FROM '\):\s*(.*)$')), ''),
+                                      'Revertido en Contabilidad (comprobante ' || r.num_comprobante || ')'), 500)
+      FROM tab_enc_comprobantes AS r
+     WHERE c.ind_estado            = 'ENVIADO'
+       AND r.nom_modulo_origen     = 'tescxp'
+       AND r.ind_borrado           = FALSE
+       AND r.num_comp_revertido    = c.num_comp_contab
+       AND r.id_tipcomp_revertido  = c.id_tipcomprobante;
+    GET DIAGNOSTICS wwactualizados = ROW_COUNT;
+    RETURN wwactualizados;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
+LANGUAGE PLPGSQL;
+
+CREATE OR REPLACE FUNCTION fun_enviar_comprobantes_tescxp(
+    wusuario            tab_enc_comprobantes_tescxp.usuario_envio%TYPE
+) RETURNS TABLE (
+    num_comprobante     tab_enc_comprobantes_tescxp.num_comprobante%TYPE,
+    id_tipcomprobante   tab_enc_comprobantes_tescxp.id_tipcomprobante%TYPE,
+    val_doc_origen      tab_enc_comprobantes_tescxp.val_doc_origen%TYPE,
+    ind_resultado       VARCHAR,
+    txt_mensaje         TEXT,
+    num_oficial_contab  tab_enc_comprobantes_tescxp.num_oficial_contab%TYPE
+) AS
+$$
+DECLARE
+    wclave_lock         BIGINT := 930027;
+    wwcomp              RECORD;
+    wwdetalles          JSONB;
+    wwrecibe            BOOLEAN;
+    wwmsg_periodo       TEXT;
+    wwnum_contab        tab_enc_comprobantes_tescxp.num_comp_contab%TYPE;
+    wwnum_oficial       tab_enc_comprobantes_tescxp.num_oficial_contab%TYPE;
+    wwmotivo            TEXT;
+BEGIN
+    -- NULIDAD Y EXISTENCIA
+    IF wusuario IS NULL OR TRIM(wusuario) = '' THEN
+        RAISE EXCEPTION 'Falta el usuario que envía los comprobantes';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM tab_usuarios AS a WHERE a.id_usuario = wusuario) THEN
+        RAISE EXCEPTION 'El usuario % no existe', wusuario;
+    END IF;
+
+    -- Un solo envío a la vez (doble clic o dos personas al mismo tiempo)
+    IF NOT pg_try_advisory_xact_lock(wclave_lock) THEN
+        RAISE EXCEPTION 'Ya hay un envío de comprobantes de Tesorería en curso. Espere unos segundos e intente de nuevo.';
+    END IF;
+
+    -- Primero, los que Contabilidad ya devolvió por su cuenta
+    PERFORM fun_sincronizar_comprobantes_tescxp();
+
+    FOR wwcomp IN
+        SELECT b.num_comprobante, b.id_tipcomprobante, b.val_doc_origen, b.fecha_comprobante, b.val_concepto, b.id_area
+        FROM tab_enc_comprobantes_tescxp AS b
+        WHERE b.ind_estado IN ('PENDIENTE', 'RECHAZADO')
+        ORDER BY b.fecha_comprobante, b.id_tipcomprobante, b.num_comprobante
+        FOR UPDATE
+    LOOP
+        num_comprobante    := wwcomp.num_comprobante;
+        id_tipcomprobante  := wwcomp.id_tipcomprobante;
+        val_doc_origen     := wwcomp.val_doc_origen;
+        num_oficial_contab := NULL;
+        wwnum_contab       := NULL;
+        wwnum_oficial      := NULL;
+
+        -- ¿Contabilidad recibe comprobantes con esa fecha?
+        SELECT c.ind_recibe, c.txt_mensaje INTO wwrecibe, wwmsg_periodo
+        FROM fun_periodo_recibe_comprobantes(wwcomp.fecha_comprobante) AS c;
+        IF NOT COALESCE(wwrecibe, FALSE) THEN
+            ind_resultado := 'FUERA_PERIODO';
+            txt_mensaje   := RTRIM(COALESCE(NULLIF(TRIM(wwmsg_periodo), ''), 'Contabilidad no recibe comprobantes de esa fecha'), '.')
+                             || '. Para enviarlo, pida a Contabilidad que abra el período de esa fecha.';
+            RETURN NEXT;
+            CONTINUE;
+        END IF;
+
+        -- Líneas tal como las espera Contabilidad
+        SELECT jsonb_agg(jsonb_build_object(
+                   'id_cod_puc',       d.id_cod_puc,
+                   'valor_debito',     d.valor_debito,
+                   'valor_credito',    d.valor_credito,
+                   'descrip_det_comp', d.descrip_det_comp,
+                   'id_tercero',       d.id_tercero,
+                   'id_area',          d.id_area) ORDER BY d.num_linea)
+          INTO wwdetalles
+        FROM tab_det_comprobantes_tescxp AS d
+        WHERE d.num_comprobante = wwcomp.num_comprobante AND d.id_tipcomprobante = wwcomp.id_tipcomprobante;
+
+        -- Envío: si Contabilidad lo rechaza, solo se deshace este comprobante
+        BEGIN
+            PERFORM fun_generar_comprobante_modulo('tescxp'::VARCHAR, wwcomp.val_doc_origen::VARCHAR,
+                                                   wwcomp.id_tipcomprobante::SMALLINT, wwcomp.fecha_comprobante,
+                                                   wwcomp.val_concepto::VARCHAR, wwcomp.id_area::NUMERIC, wwdetalles,
+                                                   wusuario::VARCHAR);
+
+            -- Número que asignó Contabilidad (el documento o su reenvío /R<n>)
+            SELECT e.num_comprobante, e.num_oficial INTO wwnum_contab, wwnum_oficial
+            FROM tab_enc_comprobantes AS e
+            WHERE e.nom_modulo_origen = 'tescxp' AND e.ind_borrado = FALSE AND e.num_comp_revertido IS NULL
+              AND e.id_tipcomprobante = wwcomp.id_tipcomprobante
+              AND (e.val_doc_origen = wwcomp.val_doc_origen OR e.val_doc_origen LIKE wwcomp.val_doc_origen || '/R%')
+            ORDER BY e.fec_crea DESC, e.num_comprobante DESC
+            LIMIT 1;
+            IF wwnum_contab IS NULL THEN
+                RAISE EXCEPTION 'Contabilidad no devolvió el número del comprobante';
+            END IF;
+
+            UPDATE tab_enc_comprobantes_tescxp
+               SET ind_estado         = 'ENVIADO',
+                   txt_motivo         = '',
+                   num_comp_contab    = wwnum_contab,
+                   num_oficial_contab = wwnum_oficial,
+                   fec_envio          = CURRENT_TIMESTAMP,
+                   usuario_envio      = wusuario
+             WHERE tab_enc_comprobantes_tescxp.num_comprobante   = wwcomp.num_comprobante
+               AND tab_enc_comprobantes_tescxp.id_tipcomprobante = wwcomp.id_tipcomprobante;
+
+            ind_resultado      := 'ENVIADO';
+            txt_mensaje        := 'Contabilidad lo recibió con el número oficial ' || COALESCE(wwnum_oficial::TEXT, '');
+            num_oficial_contab := wwnum_oficial;
+        EXCEPTION
+            WHEN OTHERS THEN
+                wwmotivo := LEFT(COALESCE(NULLIF(TRIM(REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', '')), ''),
+                                          'Contabilidad rechazó el comprobante'), 500);
+                IF LENGTH(wwmotivo) < 5 THEN
+                    wwmotivo := 'Rechazado: ' || wwmotivo;
+                END IF;
+                UPDATE tab_enc_comprobantes_tescxp
+                   SET ind_estado = 'RECHAZADO',
+                       txt_motivo = wwmotivo
+                 WHERE tab_enc_comprobantes_tescxp.num_comprobante   = wwcomp.num_comprobante
+                   AND tab_enc_comprobantes_tescxp.id_tipcomprobante = wwcomp.id_tipcomprobante;
+                ind_resultado := 'RECHAZADO';
+                txt_mensaje   := wwmotivo;
+        END;
+        RETURN NEXT;
+    END LOOP;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
+LANGUAGE PLPGSQL;
+
+CREATE OR REPLACE FUNCTION fun_revertir_comprobante_tescxp(
+    wnum_comprobante    tab_enc_comprobantes_tescxp.num_comprobante%TYPE,
+    wid_tipcomprobante  tab_enc_comprobantes_tescxp.id_tipcomprobante%TYPE,
+    wtxt_motivo         tab_enc_comprobantes_tescxp.txt_motivo%TYPE,
+    wusuario            tab_enc_comprobantes_tescxp.usuario_envio%TYPE
+) RETURNS BOOLEAN AS
+$$
+DECLARE
+    wwind_estado    tab_enc_comprobantes_tescxp.ind_estado%TYPE;
+    wwdoc_origen    tab_enc_comprobantes_tescxp.val_doc_origen%TYPE;
+BEGIN
+    -- NULIDAD Y FORMATO
+    IF wnum_comprobante IS NULL OR wid_tipcomprobante IS NULL THEN
+        RAISE EXCEPTION 'Falta el número o el tipo del comprobante';
+    END IF;
+    IF wtxt_motivo IS NULL OR LENGTH(TRIM(wtxt_motivo)) < 5 THEN
+        RAISE EXCEPTION 'Escriba el motivo de la reversión (mínimo 5 caracteres)';
+    END IF;
+    IF wusuario IS NULL OR NOT EXISTS (SELECT 1 FROM tab_usuarios AS a WHERE a.id_usuario = wusuario) THEN
+        RAISE EXCEPTION 'Falta el usuario que pide la reversión';
+    END IF;
+
+    -- Si Contabilidad ya lo devolvió por su cuenta, aquí queda REVERTIDO (y no se pide otra vez)
+    PERFORM fun_sincronizar_comprobantes_tescxp();
+
+    -- EXISTENCIA Y ESTADO
+    SELECT b.ind_estado, b.val_doc_origen INTO wwind_estado, wwdoc_origen
+    FROM tab_enc_comprobantes_tescxp AS b
+    WHERE b.num_comprobante = wnum_comprobante AND b.id_tipcomprobante = wid_tipcomprobante
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El comprobante % de tipo % no existe', wnum_comprobante, wid_tipcomprobante;
+    END IF;
+    IF wwind_estado = 'REVERTIDO' THEN
+        RAISE EXCEPTION 'El comprobante % ya está revertido en Contabilidad: genérelo de nuevo si hace falta', wwdoc_origen;
+    END IF;
+    IF wwind_estado <> 'ENVIADO' THEN
+        RAISE EXCEPTION 'Solo se revierte un comprobante ENVIADO (el % está %): si no se ha enviado, anúlelo',
+                        wwdoc_origen, LOWER(wwind_estado);
+    END IF;
+
+    -- OPERACIÓN: Contabilidad crea la reversión espejo (si falla, nada cambia aquí)
+    PERFORM fun_revertir_comprobante_modulo('tescxp'::VARCHAR, wwdoc_origen::VARCHAR, NULL::DATE,
+                                            LEFT('Reversión desde Tesorería: ' || TRIM(wtxt_motivo), 200)::VARCHAR,
+                                            wusuario::VARCHAR);
+
+    UPDATE tab_enc_comprobantes_tescxp
+       SET ind_estado = 'REVERTIDO',
+           txt_motivo = LEFT(TRIM(wtxt_motivo), 500)
+     WHERE num_comprobante = wnum_comprobante AND id_tipcomprobante = wid_tipcomprobante;
+
+    RETURN TRUE;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
 LANGUAGE PLPGSQL;

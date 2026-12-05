@@ -1,0 +1,72 @@
+@import url('../../../css/erp_base.css?v=20261118');
+/* ==========================================================
+   TESORERÍA — COMPROBANTES CONTABLES (comprobantes_tescxp.php)   (04-dic-2026)
+   Tomada de Compras (comprobantes_compro.css) con el prefijo cpt-.
+   Estructura de la pantalla: tcx_pantalla.css. Marco de los modales:
+   componente "modales" + tcx_modales.css. Aquí solo lo propio de esta
+   pantalla. Colores: variables --erp-*.
+   ========================================================== */
+
+/* ---- Aviso del período que recibe Contabilidad ---- */
+#mod-comprobantes-tescxp .cpt-periodo {
+  display: flex; align-items: center; gap: 10px;
+  margin: -4px 0 12px; padding: 9px 14px; border-radius: 10px;
+  font-size: 13px; line-height: 1.45;
+  background: var(--erp-success-bg); color: var(--erp-success-ink);
+}
+#mod-comprobantes-tescxp .cpt-periodo i { font-size: 15px; }
+#mod-comprobantes-tescxp .cpt-periodo-off { background: var(--erp-danger-bg); color: var(--erp-danger-ink); }
+#mod-comprobantes-tescxp .cpt-devuelto    { background: var(--erp-warning-bg); color: var(--erp-warning-ink); }
+#mod-comprobantes-tescxp .cpt-devuelto.hidden { display: none; }
+
+/* ---- Lista ---- */
+#mod-comprobantes-tescxp .cpt-fecha, #mod-comprobantes-tescxp .data-table td:first-child { white-space: nowrap; }
+@media (min-width: 641px) { #mod-comprobantes-tescxp .search-wrapper { flex: 1 1 200px; min-width: 200px; } }
+#mod-comprobantes-tescxp .data-table :is(thead th, tbody td) { padding-left: 12px; padding-right: 12px; }
+#mod-comprobantes-tescxp .cpt-motivo {
+  display: block; max-width: 260px; margin-top: 3px; font-size: 11px; color: var(--erp-danger-ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cpt-muted { color: var(--erp-muted); }
+.cpt-muted, .cpt-cuenta { display: block; font-size: 11px; margin-top: 2px; }
+
+/* ---- Estados ---- */
+.cpt-badge {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  padding: 4px 11px; border-radius: 999px; font-size: 11px; font-weight: 700;
+}
+.cpt-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.cpt-pendiente { background: var(--erp-warning-bg); color: var(--erp-warning-ink); }
+.cpt-rechazado { background: var(--erp-danger-bg);  color: var(--erp-danger-ink); }
+.cpt-enviado   { background: var(--erp-success-bg); color: var(--erp-success-ink); }
+.cpt-anulado   { background: var(--erp-subtle-2);   color: var(--erp-muted); }
+.cpt-revertido { background: var(--erp-info-bg);    color: var(--erp-info-ink); }
+.cpt-fuera     { background: var(--erp-soft);       color: var(--erp-primary); }
+.ficha-etiquetas .cpt-badge { margin-right: 6px; }
+
+/* ---- Ventana del comprobante ---- */
+#cpt-modal .modal-box { max-width: 960px; }
+#cpt-res-modal .modal-box { max-width: 760px; }
+.cpt-ficha-sec { margin-bottom: 10px; }
+.cpt-asiento td { vertical-align: top; }
+.cpt-asiento tr.cpt-total td { font-weight: 700; border-top: 2px solid var(--erp-line); color: var(--erp-strong); }
+.cpt-motivo-caja { margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+.cpt-motivo-rechazado { background: var(--erp-danger-bg);  color: var(--erp-danger-ink); }
+.cpt-motivo-anulado   { background: var(--erp-subtle-2);   color: var(--erp-sub); }
+.cpt-motivo-revertido { background: var(--erp-info-bg);    color: var(--erp-info-ink); }
+.cpt-ayuda { font-size: 12.5px; color: var(--erp-sub); line-height: 1.5; margin: 6px 0 10px; }
+.cpt-accion { margin-top: 6px; padding: 10px 14px; border: 1px solid var(--erp-line); border-radius: 10px; }
+.cpt-accion summary { cursor: pointer; font-weight: 700; font-size: 13px; color: var(--erp-danger-ink); }
+.cpt-accion-box { margin-top: 6px; padding: 12px 14px; border: 1px solid var(--erp-line); border-radius: 10px; }
+.cpt-res-tabla td { vertical-align: top; font-size: 13px; }
+
+/* ---- Botones de acción dentro de la ventana (anular, revertir, generar de nuevo) ---- */
+#cpt-modal :is(.btn-guardar, .btn-eliminar) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer;
+  padding: 11px 20px; border: 0; border-radius: 12px; font: 700 11.5px var(--erp-font); letter-spacing: .06em; text-transform: uppercase;
+  background: var(--erp-primary); color: var(--erp-surface); transition: background .18s, transform .2s;
+}
+#cpt-modal .btn-guardar:hover { background: var(--erp-primary-strong); transform: translateY(-1px); }
+#cpt-modal .btn-eliminar { background: var(--erp-danger-strong); }
+#cpt-modal .btn-eliminar:hover { background: color-mix(in srgb, var(--erp-danger-strong) 82%, var(--erp-strong)); }
+#cpt-modal :is(.btn-guardar, .btn-eliminar):disabled { opacity: .55; cursor: not-allowed; transform: none; }

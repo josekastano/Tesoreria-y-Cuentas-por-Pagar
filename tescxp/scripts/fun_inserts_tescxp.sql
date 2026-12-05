@@ -10,6 +10,21 @@ BEGIN
     FOR r IN SELECT oid::regprocedure AS fn
                FROM pg_proc
               WHERE proname IN ('fun_insert_pmtros_tescxp',
+                                -- (04-dic) comprobantes contables
+                                'fun_doc_pago_tescxp',
+                                'fun_usuario_contab_tescxp',
+                                'fun_area_gasto_tescxp',
+                                'fun_tercero_activo_tescxp',
+                                'fun_validar_cuenta_contab_tescxp',
+                                'fun_cuenta_contab_tescxp',
+                                'fun_list_cuentas_contab_tescxp',
+                                'fun_cuenta_banco_tescxp',
+                                'fun_insert_comprobante_tescxp',
+                                'fun_generar_comprobante_pagos_tescxp',
+                                'fun_procesar_cola_contab_tescxp',
+                                'fun_encolar_pagos_aprobados_tescxp',
+                                'fun_regenerar_comprobante_tescxp',
+
                                 'fun_insert_festivos',
                                 'fun_insert_enc_caja_menor',
                                 'fun_insert_det_caja_menor',
@@ -3005,4 +3020,856 @@ BEGIN
     RETURN wid_cronograma;
 END;
 $BODY$
+LANGUAGE PLPGSQL;
+
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- (04-dic) COMPROBANTES CONTABLES DE TESORERÍA
+-- Guía «Comprobantes contables de cada módulo». Tablas en tescxp_db.sql, triggers
+-- en triggers_tescxp.sql (sección 12) y cambios de estado en fun_updates_tescxp.sql.
+--   Apoyo:      fun_doc_pago_tescxp, fun_usuario_contab_tescxp, fun_area_gasto_tescxp,
+--               fun_tercero_activo_tescxp
+--   Cuentas:    fun_validar_cuenta_contab_tescxp, fun_cuenta_contab_tescxp,
+--               fun_list_cuentas_contab_tescxp, fun_cuenta_banco_tescxp
+--   Generar:    fun_insert_comprobante_tescxp      guarda un comprobante PENDIENTE
+--               fun_generar_comprobante_pagos_tescxp  arma el asiento de un lote
+--               fun_procesar_cola_contab_tescxp    lotes nuevos de un archivo → comprobantes
+--               fun_encolar_pagos_aprobados_tescxp uso manual: pagos aprobados antes de instalar
+--               fun_regenerar_comprobante_tescxp   genera de nuevo uno revertido
+-- Asientos: proveedores (tipo 3) D 220505 / C banco · nómina (tipo 26) D 250505 / C banco ·
+--           inversores (tipo 3) D capital + interés / C retención + banco.
+-- Claves de advisory lock: 930026 numeración, 930028 lotes.
+--------------------------------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fun_doc_pago_tescxp(
+    wid_archivo_plano   tab_enc_comprobantes_tescxp.id_archivo_plano%TYPE,
+    wnum_lote           tab_enc_comprobantes_tescxp.num_lote%TYPE
+) RETURNS VARCHAR AS
+$$
+    SELECT 'PAG-' || LPAD(wid_archivo_plano::BIGINT::TEXT, GREATEST(6, LENGTH(wid_archivo_plano::BIGINT::TEXT)), '0')
+        || '-'    || LPAD(wnum_lote::INTEGER::TEXT,       GREATEST(2, LENGTH(wnum_lote::INTEGER::TEXT)), '0');
+$$
+LANGUAGE SQL IMMUTABLE;
+
+CREATE OR REPLACE FUNCTION fun_usuario_contab_tescxp() RETURNS VARCHAR AS
+$$
+DECLARE
+    wwusuario   tab_usuarios.id_usuario%TYPE;
+BEGIN
+    wwusuario := fun_usuario_erp();
+    IF wwusuario IS NULL OR NOT EXISTS (SELECT 1 FROM tab_usuarios AS a WHERE a.id_usuario = wwusuario) THEN
+        wwusuario := 'admin';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM tab_usuarios AS b WHERE b.id_usuario = wwusuario) THEN
+        RAISE EXCEPTION 'No se identificó el usuario que genera el comprobante';
+    END IF;
+    RETURN wwusuario;
+END;
+$$
+LANGUAGE PLPGSQL STABLE;
+
+CREATE OR REPLACE FUNCTION fun_area_gasto_tescxp(
+    wid_usuario     tab_usuarios.id_usuario%TYPE
+) RETURNS tab_areas.id_area%TYPE AS
+$$
+DECLARE
+    wwid_area   tab_areas.id_area%TYPE;
+BEGIN
+    SELECT CASE WHEN COUNT(a.id_area) = 1 THEN MIN(a.id_area) END INTO wwid_area
+    FROM tab_areas AS a
+    WHERE a.id_responsable = wid_usuario AND a.ind_borrado = FALSE AND a.ind_estado = TRUE;
+
+    IF wwid_area IS NULL AND to_regclass('tab_area_modulo') IS NOT NULL THEN
+        SELECT MIN(b.id_area) INTO wwid_area
+        FROM tab_area_modulo AS b
+        JOIN tab_areas AS c ON c.id_area = b.id_area AND c.ind_borrado = FALSE AND c.ind_estado = TRUE
+        WHERE b.id_menu = fun_id_modulo_tesoreria();
+    END IF;
+    RETURN wwid_area;
+END;
+$$
+LANGUAGE PLPGSQL STABLE;
+
+CREATE OR REPLACE FUNCTION fun_tercero_activo_tescxp(
+    wid_tercero     tab_terceros.id_tercero%TYPE
+) RETURNS BOOLEAN AS
+$$
+    SELECT EXISTS (SELECT 1 FROM tab_terceros AS a
+                   WHERE a.id_tercero = wid_tercero AND a.ind_estado = TRUE AND a.ind_borrado = FALSE);
+$$
+LANGUAGE SQL STABLE;
+
+CREATE OR REPLACE FUNCTION fun_validar_cuenta_contab_tescxp(
+    wid_concepto    tab_cuentas_contab_tescxp.id_concepto%TYPE,
+    wid_cod_puc     tab_cuentas_contab_tescxp.id_cod_puc%TYPE
+) RETURNS tab_puc.nom_cuenta%TYPE AS
+$$
+DECLARE
+    wwnom_concepto  tab_cuentas_contab_tescxp.nom_concepto%TYPE;
+    wwind_natura    tab_cuentas_contab_tescxp.ind_natura%TYPE;
+    wwnom_cuenta    tab_puc.nom_cuenta%TYPE;
+    wwnatura_puc    tab_puc.ind_natura%TYPE;
+    wwind_estado    tab_puc.ind_estado%TYPE;
+    wwreq_tercero   tab_puc.ind_req_tercero%TYPE;
+    wwhijas         INTEGER;
+BEGIN
+    -- CONCEPTO
+    SELECT a.nom_concepto, a.ind_natura INTO wwnom_concepto, wwind_natura
+    FROM tab_cuentas_contab_tescxp AS a
+    WHERE a.id_concepto = wid_concepto;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El concepto contable % no existe', COALESCE(wid_concepto, '(vacío)');
+    END IF;
+
+    -- CUENTA: NULO Y FORMATO
+    wid_cod_puc := NULLIF(TRIM(wid_cod_puc), '');
+    IF wid_cod_puc IS NULL THEN
+        RAISE EXCEPTION '«%»: seleccione una cuenta del PUC', wwnom_concepto;
+    END IF;
+    IF wid_cod_puc !~ '^[0-9]{4,20}$' THEN
+        RAISE EXCEPTION '«%»: el código de la cuenta solo lleva números', wwnom_concepto;
+    END IF;
+
+    -- CUENTA: EXISTENCIA Y ESTADO
+    SELECT a.nom_cuenta, a.ind_natura, a.ind_estado, a.ind_req_tercero
+      INTO wwnom_cuenta, wwnatura_puc, wwind_estado, wwreq_tercero
+    FROM tab_puc AS a
+    WHERE a.id_cod_puc = wid_cod_puc AND a.ind_borrado = FALSE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '«%»: la cuenta % no existe en el PUC', wwnom_concepto, wid_cod_puc;
+    END IF;
+    IF NOT wwind_estado THEN
+        RAISE EXCEPTION '«%»: la cuenta % está inactiva en Contabilidad', wwnom_concepto, wid_cod_puc;
+    END IF;
+
+    -- CUENTA AUXILIAR (sin subcuentas) Y NO MARCADOR DE RANGO
+    SELECT COUNT(a.id_cod_puc) INTO wwhijas
+    FROM tab_puc AS a
+    WHERE a.cod_superior = wid_cod_puc AND a.ind_borrado = FALSE;
+    IF wwhijas > 0 THEN
+        RAISE EXCEPTION '«%»: la cuenta % tiene subcuentas; elija una cuenta auxiliar', wwnom_concepto, wid_cod_puc;
+    END IF;
+    IF UPPER(wwnom_cuenta) ~ '[0-9]{4,} A [0-9]{4,}$' OR UPPER(wwnom_cuenta) ~ 'FIN RANGO$' THEN
+        RAISE EXCEPTION '«%»: la cuenta % es un marcador de rango del PUC; pida a Contabilidad la cuenta auxiliar',
+                        wwnom_concepto, wid_cod_puc;
+    END IF;
+
+    -- INTERESES: gasto financiero (débito, 5305) o intereses ya causados por pagar (crédito, 2335)
+    IF wid_concepto = 'INV_INTERES' THEN
+        IF NOT ((LEFT(wid_cod_puc, 4) = '5305' AND wwnatura_puc) OR (LEFT(wid_cod_puc, 4) = '2335' AND NOT wwnatura_puc)) THEN
+            RAISE EXCEPTION '«%»: use una cuenta de 5305 gastos financieros (débito) o, si Financiación ya causó los intereses, de 2335 costos y gastos por pagar',
+                            wwnom_concepto;
+        END IF;
+        RETURN wwnom_cuenta;
+    END IF;
+
+    -- NATURALEZA
+    IF wwnatura_puc <> wwind_natura THEN
+        RAISE EXCEPTION '«%»: la cuenta % es de naturaleza %; este concepto necesita una cuenta %', wwnom_concepto, wid_cod_puc,
+                        CASE WHEN wwnatura_puc THEN 'débito' ELSE 'crédito' END,
+                        CASE WHEN wwind_natura THEN 'débito' ELSE 'crédito' END;
+    END IF;
+
+    -- GRUPO DEL PUC SEGÚN EL CONCEPTO
+    IF wid_concepto = 'BANCO' THEN
+        IF LEFT(wid_cod_puc, 4) NOT IN ('1110', '1120') THEN
+            RAISE EXCEPTION '«%»: use una cuenta de 1110 bancos o de 1120 cuentas de ahorro', wwnom_concepto;
+        END IF;
+        IF wwreq_tercero THEN
+            RAISE EXCEPTION '«%»: la cuenta % pide tercero; la cuenta del banco no lleva tercero', wwnom_concepto, wid_cod_puc;
+        END IF;
+    END IF;
+    IF wid_concepto = 'PROVEEDOR' THEN
+        IF LEFT(wid_cod_puc, 1) <> '2' THEN
+            RAISE EXCEPTION '«%»: use una cuenta de pasivo (clase 2), por ejemplo de 2205 proveedores', wwnom_concepto;
+        END IF;
+        IF NOT wwreq_tercero THEN
+            RAISE EXCEPTION '«%»: la cuenta % no pide tercero; la cuenta del proveedor debe llevar su NIT', wwnom_concepto, wid_cod_puc;
+        END IF;
+    END IF;
+    IF wid_concepto = 'NOMINA' AND LEFT(wid_cod_puc, 2) <> '25' THEN
+        RAISE EXCEPTION '«%»: use una cuenta del grupo 25 (obligaciones laborales), por ejemplo 250505 salarios por pagar', wwnom_concepto;
+    END IF;
+    IF wid_concepto = 'INV_CAPITAL' AND NOT (LEFT(wid_cod_puc, 2) = '21' OR LEFT(wid_cod_puc, 4) IN ('2355', '2380')) THEN
+        RAISE EXCEPTION '«%»: use una cuenta de 21 obligaciones financieras (por ejemplo 219505 particulares), 2355 deudas con socios o 2380 acreedores varios', wwnom_concepto;
+    END IF;
+    IF wid_concepto = 'INV_RETEFTE' AND LEFT(wid_cod_puc, 4) <> '2365' THEN
+        RAISE EXCEPTION '«%»: use una cuenta del grupo 2365 (retención en la fuente), por ejemplo 236535 rendimientos financieros', wwnom_concepto;
+    END IF;
+
+    RETURN wwnom_cuenta;
+    -- Sin bloque EXCEPTION a propósito: la llaman las otras, que ya limpian el
+    -- mensaje (así no sale con «ERROR:» repetido).
+END;
+$$
+LANGUAGE PLPGSQL STABLE;
+
+CREATE OR REPLACE FUNCTION fun_cuenta_contab_tescxp(
+    wid_concepto    tab_cuentas_contab_tescxp.id_concepto%TYPE
+) RETURNS tab_cuentas_contab_tescxp.id_cod_puc%TYPE AS
+$$
+DECLARE
+    wwid_cod_puc    tab_cuentas_contab_tescxp.id_cod_puc%TYPE;
+    wwnom_concepto  tab_cuentas_contab_tescxp.nom_concepto%TYPE;
+BEGIN
+    SELECT a.id_cod_puc, a.nom_concepto INTO wwid_cod_puc, wwnom_concepto
+    FROM tab_cuentas_contab_tescxp AS a
+    WHERE a.id_concepto = wid_concepto;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El concepto contable % no existe', COALESCE(wid_concepto, '(vacío)');
+    END IF;
+    IF wwid_cod_puc IS NULL THEN
+        RAISE EXCEPTION 'Falta configurar la cuenta «%» en Parámetros de Tesorería › Cuentas PUC', wwnom_concepto;
+    END IF;
+
+    -- Se revisa otra vez: Contabilidad pudo inactivarla o crearle subcuentas
+    PERFORM fun_validar_cuenta_contab_tescxp(wid_concepto, wwid_cod_puc);
+
+    RETURN wwid_cod_puc;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
+LANGUAGE PLPGSQL STABLE;
+
+CREATE OR REPLACE FUNCTION fun_list_cuentas_contab_tescxp()
+RETURNS TABLE (
+    id_concepto     tab_cuentas_contab_tescxp.id_concepto%TYPE,
+    id_cod_puc      tab_puc.id_cod_puc%TYPE,
+    nom_cuenta      tab_puc.nom_cuenta%TYPE
+) AS
+$$
+BEGIN
+    RETURN QUERY
+    SELECT a.id_concepto, b.id_cod_puc, b.nom_cuenta
+    FROM tab_cuentas_contab_tescxp AS a
+    JOIN tab_puc AS b
+      ON b.ind_estado = TRUE
+     AND b.ind_borrado = FALSE
+     AND UPPER(b.nom_cuenta) !~ '[0-9]{4,} A [0-9]{4,}$'
+     AND UPPER(b.nom_cuenta) !~ 'FIN RANGO$'
+     AND NOT EXISTS (SELECT 1 FROM tab_puc AS c WHERE c.cod_superior = b.id_cod_puc AND c.ind_borrado = FALSE)
+     AND (   (a.id_concepto = 'INV_INTERES' AND ((LEFT(b.id_cod_puc, 4) = '5305' AND b.ind_natura)
+                                               OR (LEFT(b.id_cod_puc, 4) = '2335' AND NOT b.ind_natura)))
+          OR (a.id_concepto <> 'INV_INTERES' AND b.ind_natura = a.ind_natura
+              AND (   (a.id_concepto = 'BANCO'       AND LEFT(b.id_cod_puc, 4) IN ('1110', '1120') AND NOT b.ind_req_tercero)
+                   OR (a.id_concepto = 'PROVEEDOR'   AND LEFT(b.id_cod_puc, 1) = '2' AND b.ind_req_tercero)
+                   OR (a.id_concepto = 'NOMINA'      AND LEFT(b.id_cod_puc, 2) = '25')
+                   OR (a.id_concepto = 'INV_CAPITAL' AND (LEFT(b.id_cod_puc, 2) = '21' OR LEFT(b.id_cod_puc, 4) IN ('2355', '2380')))
+                   OR (a.id_concepto = 'INV_RETEFTE' AND LEFT(b.id_cod_puc, 4) = '2365'))))
+    ORDER BY a.val_orden, b.id_cod_puc;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
+LANGUAGE PLPGSQL STABLE;
+
+CREATE OR REPLACE FUNCTION fun_cuenta_banco_tescxp(
+    wid_empresa     tab_ctas_empresa_contab_tescxp.id_empresa%TYPE,
+    wcta_empresa    tab_ctas_empresa_contab_tescxp.cta_empresa%TYPE
+) RETURNS tab_ctas_empresa_contab_tescxp.id_cod_puc%TYPE AS
+$$
+DECLARE
+    wwid_cod_puc    tab_ctas_empresa_contab_tescxp.id_cod_puc%TYPE;
+BEGIN
+    SELECT a.id_cod_puc INTO wwid_cod_puc
+    FROM tab_ctas_empresa_contab_tescxp AS a
+    WHERE a.id_empresa = wid_empresa AND a.cta_empresa = wcta_empresa;
+
+    IF wwid_cod_puc IS NULL THEN
+        RETURN fun_cuenta_contab_tescxp('BANCO');
+    END IF;
+
+    BEGIN
+        PERFORM fun_validar_cuenta_contab_tescxp('BANCO', wwid_cod_puc);
+    EXCEPTION
+        WHEN OTHERS THEN
+            RAISE EXCEPTION 'La cuenta % de la cuenta bancaria % ya no se puede usar (%). Cámbiela en Parámetros de Tesorería › Cuentas PUC',
+                            wwid_cod_puc, wcta_empresa, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', '');
+    END;
+    RETURN wwid_cod_puc;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
+LANGUAGE PLPGSQL STABLE;
+
+CREATE OR REPLACE FUNCTION fun_insert_comprobante_tescxp(
+    wtip_pago           tab_enc_comprobantes_tescxp.tip_pago%TYPE,
+    wid_archivo_plano   tab_enc_comprobantes_tescxp.id_archivo_plano%TYPE,
+    wnum_lote           tab_enc_comprobantes_tescxp.num_lote%TYPE,
+    wfecha_comprobante  tab_enc_comprobantes_tescxp.fecha_comprobante%TYPE,
+    wval_concepto       tab_enc_comprobantes_tescxp.val_concepto%TYPE,
+    wval_beneficiario   tab_enc_comprobantes_tescxp.val_beneficiario%TYPE,
+    wcant_pagos         tab_enc_comprobantes_tescxp.cant_pagos%TYPE,
+    wdetalles           JSONB,
+    wusuario_crea       tab_enc_comprobantes_tescxp.usuario_crea%TYPE
+) RETURNS TABLE (
+    num_comprobante     tab_enc_comprobantes_tescxp.num_comprobante%TYPE,
+    val_doc_origen      tab_enc_comprobantes_tescxp.val_doc_origen%TYPE
+) AS
+$$
+DECLARE
+    wclave_lock         BIGINT := 930026;
+    wwid_tip            tab_enc_comprobantes_tescxp.id_tipcomprobante%TYPE;
+    wwid_empresa        tab_enc_archivo_plano.id_empresa%TYPE;
+    wwcta_empresa       tab_enc_archivo_plano.cta_empresa%TYPE;
+    wwdoc_origen        tab_enc_comprobantes_tescxp.val_doc_origen%TYPE;
+    wwnum               tab_enc_comprobantes_tescxp.num_comprobante%TYPE;
+    wwtotal_debe        tab_enc_comprobantes_tescxp.total_debe%TYPE := 0;
+    wwtotal_haber       tab_enc_comprobantes_tescxp.total_haber%TYPE := 0;
+    wwlinea             JSONB;
+    wwnum_linea         INTEGER := 0;
+    wwcod_puc           tab_det_comprobantes_tescxp.id_cod_puc%TYPE;
+    wwdebito            NUMERIC;
+    wwcredito           NUMERIC;
+    wwid_tercero        tab_det_comprobantes_tescxp.id_tercero%TYPE;
+    wwtxt_area          TEXT;
+    wwid_area_elabora   tab_enc_comprobantes_tescxp.id_area%TYPE;
+    wwind_estado_puc    tab_puc.ind_estado%TYPE;
+    wwreq_tercero       tab_puc.ind_req_tercero%TYPE;
+BEGIN
+    -- NULIDAD
+    IF wtip_pago IS NULL OR wid_archivo_plano IS NULL OR wnum_lote IS NULL OR wfecha_comprobante IS NULL THEN
+        RAISE EXCEPTION 'Faltan datos del comprobante (tipo de pago, archivo plano, lote o fecha)';
+    END IF;
+    IF wval_concepto IS NULL OR LENGTH(TRIM(wval_concepto)) < 5 THEN
+        RAISE EXCEPTION 'El concepto del comprobante debe tener al menos 5 caracteres';
+    END IF;
+    IF wval_beneficiario IS NULL OR LENGTH(TRIM(wval_beneficiario)) < 3 THEN
+        RAISE EXCEPTION 'Falta el beneficiario del comprobante';
+    END IF;
+    IF wcant_pagos IS NULL OR wcant_pagos < 1 THEN
+        RAISE EXCEPTION 'El comprobante debe tener al menos un pago';
+    END IF;
+    IF wusuario_crea IS NULL OR TRIM(wusuario_crea) = '' THEN
+        RAISE EXCEPTION 'Falta el usuario que genera el comprobante';
+    END IF;
+    IF wdetalles IS NULL OR jsonb_typeof(wdetalles) <> 'array' OR jsonb_array_length(wdetalles) < 2 THEN
+        RAISE EXCEPTION 'El comprobante necesita al menos 2 líneas (débito y crédito)';
+    END IF;
+    IF jsonb_array_length(wdetalles) > 200 THEN
+        RAISE EXCEPTION 'El comprobante tiene % líneas y Contabilidad recibe máximo 200', jsonb_array_length(wdetalles);
+    END IF;
+
+    -- RANGO
+    IF wtip_pago NOT IN ('CXP', 'NOM', 'INV') THEN
+        RAISE EXCEPTION 'Tipo de pago % no válido (CXP, NOM o INV)', wtip_pago;
+    END IF;
+    IF wfecha_comprobante > CURRENT_DATE THEN
+        RAISE EXCEPTION 'La fecha del comprobante no puede ser futura';
+    END IF;
+    wwid_tip := CASE WHEN wtip_pago = 'NOM' THEN 26 ELSE 3 END;
+
+    -- EXISTENCIA
+    SELECT a.id_empresa, a.cta_empresa INTO wwid_empresa, wwcta_empresa
+    FROM tab_enc_archivo_plano AS a
+    WHERE a.id_archivo_plano = wid_archivo_plano;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El archivo plano % no existe', wid_archivo_plano;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM tab_usuarios AS c WHERE c.id_usuario = wusuario_crea) THEN
+        RAISE EXCEPTION 'El usuario % no existe', wusuario_crea;
+    END IF;
+
+    -- DUPLICADO: un lote, un comprobante vigente (los revertidos no cuentan)
+    wwdoc_origen := fun_doc_pago_tescxp(wid_archivo_plano, wnum_lote);
+    IF EXISTS (SELECT 1 FROM tab_enc_comprobantes_tescxp AS d
+               WHERE d.val_doc_origen = wwdoc_origen AND d.ind_estado <> 'REVERTIDO') THEN
+        RAISE EXCEPTION 'El documento % ya tiene un comprobante vigente', wwdoc_origen;
+    END IF;
+
+    -- LÍNEAS: cuenta auxiliar activa, débito o crédito entero, tercero si la cuenta lo pide, área activa
+    FOR wwlinea IN SELECT e.value FROM jsonb_array_elements(wdetalles) AS e LOOP
+        wwnum_linea  := wwnum_linea + 1;
+        wwcod_puc    := NULLIF(TRIM(COALESCE(wwlinea->>'id_cod_puc', '')), '');
+        wwdebito     := COALESCE(NULLIF(wwlinea->>'valor_debito', '')::NUMERIC, 0);
+        wwcredito    := COALESCE(NULLIF(wwlinea->>'valor_credito', '')::NUMERIC, 0);
+        wwid_tercero := NULLIF(TRIM(COALESCE(wwlinea->>'id_tercero', '')), '');
+        wwtxt_area   := NULLIF(TRIM(COALESCE(wwlinea->>'id_area', '')), '');
+
+        IF wwcod_puc IS NULL THEN
+            RAISE EXCEPTION 'La línea % no tiene cuenta', wwnum_linea;
+        END IF;
+        SELECT f.ind_estado, f.ind_req_tercero INTO wwind_estado_puc, wwreq_tercero
+        FROM tab_puc AS f
+        WHERE f.id_cod_puc = wwcod_puc AND f.ind_borrado = FALSE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Línea %: la cuenta % no existe en el PUC', wwnum_linea, wwcod_puc;
+        END IF;
+        IF NOT wwind_estado_puc THEN
+            RAISE EXCEPTION 'Línea %: la cuenta % está inactiva en Contabilidad', wwnum_linea, wwcod_puc;
+        END IF;
+        IF EXISTS (SELECT 1 FROM tab_puc AS g WHERE g.cod_superior = wwcod_puc AND g.ind_borrado = FALSE) THEN
+            RAISE EXCEPTION 'Línea %: la cuenta % tiene subcuentas; use una cuenta auxiliar', wwnum_linea, wwcod_puc;
+        END IF;
+        IF NOT ((wwdebito > 0 AND wwcredito = 0) OR (wwdebito = 0 AND wwcredito > 0)) THEN
+            RAISE EXCEPTION 'Línea % (cuenta %): debe ser débito o crédito, mayor que cero', wwnum_linea, wwcod_puc;
+        END IF;
+        IF wwdebito <> TRUNC(wwdebito) OR wwcredito <> TRUNC(wwcredito) THEN
+            RAISE EXCEPTION 'Línea % (cuenta %): los valores van en pesos enteros', wwnum_linea, wwcod_puc;
+        END IF;
+        IF wwreq_tercero AND wwid_tercero IS NULL THEN
+            RAISE EXCEPTION 'Línea %: la cuenta % exige tercero', wwnum_linea, wwcod_puc;
+        END IF;
+        IF wwid_tercero IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tab_terceros AS h
+                                                    WHERE h.id_tercero = wwid_tercero AND h.ind_estado = TRUE AND h.ind_borrado = FALSE) THEN
+            RAISE EXCEPTION 'Línea %: el tercero % no existe o está inactivo en Terceros', wwnum_linea, wwid_tercero;
+        END IF;
+        IF wwtxt_area IS NOT NULL THEN
+            IF wwtxt_area !~ '^[0-9]+$' OR NOT EXISTS (SELECT 1 FROM tab_areas AS k
+                                                       WHERE k.id_area = wwtxt_area::NUMERIC AND k.ind_estado = TRUE AND k.ind_borrado = FALSE) THEN
+                RAISE EXCEPTION 'Línea %: el área % no existe o está inactiva', wwnum_linea, wwtxt_area;
+            END IF;
+        END IF;
+
+        wwtotal_debe  := wwtotal_debe  + wwdebito;
+        wwtotal_haber := wwtotal_haber + wwcredito;
+    END LOOP;
+
+    IF wwtotal_debe <> wwtotal_haber THEN
+        RAISE EXCEPTION 'El comprobante no cuadra: débitos % y créditos %', wwtotal_debe, wwtotal_haber;
+    END IF;
+
+    -- Área que elabora: la del usuario que genera el comprobante, si es responsable
+    -- de exactamente un área activa (sin área o con varias, queda vacía)
+    SELECT CASE WHEN COUNT(r.id_area) = 1 THEN MIN(r.id_area) END INTO wwid_area_elabora
+    FROM tab_areas AS r
+    WHERE r.id_responsable = wusuario_crea AND r.ind_borrado = FALSE AND r.ind_estado = TRUE;
+
+    -- OPERACIÓN: número siguiente por tipo (un solo comprobante a la vez)
+    PERFORM pg_advisory_xact_lock(wclave_lock);
+    SELECT COALESCE(MAX(m.num_comprobante), 0) + 1 INTO wwnum
+    FROM tab_enc_comprobantes_tescxp AS m
+    WHERE m.id_tipcomprobante = wwid_tip;
+
+    INSERT INTO tab_enc_comprobantes_tescxp (num_comprobante, id_tipcomprobante, val_doc_origen, tip_pago, id_archivo_plano,
+                                             num_lote, id_empresa, cta_empresa, val_beneficiario, cant_pagos,
+                                             fecha_comprobante, val_concepto, total_debe, total_haber, usuario_crea, id_area)
+    VALUES (wwnum, wwid_tip, wwdoc_origen, wtip_pago, wid_archivo_plano,
+            wnum_lote, wwid_empresa, wwcta_empresa, LEFT(TRIM(wval_beneficiario), 120), wcant_pagos,
+            wfecha_comprobante, LEFT(TRIM(wval_concepto), 200), wwtotal_debe, wwtotal_haber, wusuario_crea, wwid_area_elabora);
+
+    INSERT INTO tab_det_comprobantes_tescxp (num_comprobante, id_tipcomprobante, num_linea, id_nivel, id_cod_puc,
+                                             descrip_det_comp, valor_debito, valor_credito, id_tercero, id_area)
+    SELECT wwnum, wwid_tip, n.ord::SMALLINT, p.id_nivel, p.id_cod_puc,
+           LEFT(TRIM(COALESCE(n.value->>'descrip_det_comp', '')), 200),
+           COALESCE(NULLIF(n.value->>'valor_debito', '')::NUMERIC, 0),
+           COALESCE(NULLIF(n.value->>'valor_credito', '')::NUMERIC, 0),
+           NULLIF(TRIM(COALESCE(n.value->>'id_tercero', '')), ''),
+           NULLIF(TRIM(COALESCE(n.value->>'id_area', '')), '')::NUMERIC
+    FROM jsonb_array_elements(wdetalles) WITH ORDINALITY AS n(value, ord)
+    JOIN tab_puc AS p ON p.id_cod_puc = TRIM(n.value->>'id_cod_puc') AND p.ind_borrado = FALSE
+    ORDER BY n.ord;
+
+    num_comprobante := wwnum;
+    val_doc_origen  := wwdoc_origen;
+    RETURN NEXT;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
+LANGUAGE PLPGSQL;
+
+CREATE OR REPLACE FUNCTION fun_generar_comprobante_pagos_tescxp(
+    wid_archivo_plano   tab_pagos_contab_tescxp.id_archivo_plano%TYPE,
+    wnum_lote           tab_pagos_contab_tescxp.num_lote%TYPE,
+    wfecha              DATE
+) RETURNS TABLE (
+    num_comprobante     tab_enc_comprobantes_tescxp.num_comprobante%TYPE,
+    val_doc_origen      tab_enc_comprobantes_tescxp.val_doc_origen%TYPE
+) AS
+$$
+DECLARE
+    wwtip               tab_pagos_contab_tescxp.tip_pago%TYPE;
+    wwtipos             INTEGER;
+    wwcant              INTEGER;
+    wwid_empresa        tab_enc_archivo_plano.id_empresa%TYPE;
+    wwcta_empresa       tab_enc_archivo_plano.cta_empresa%TYPE;
+    wwnom_archivo       tab_enc_archivo_plano.nom_archivo%TYPE;
+    wwdoc               tab_enc_comprobantes_tescxp.val_doc_origen%TYPE;
+    wwusuario           tab_usuarios.id_usuario%TYPE;
+    wwcta_banco         tab_puc.id_cod_puc%TYPE;
+    wwcta               tab_puc.id_cod_puc%TYPE;
+    wwcta_cap           tab_puc.id_cod_puc%TYPE;
+    wwcta_int           tab_puc.id_cod_puc%TYPE;
+    wwcta_ret           tab_puc.id_cod_puc%TYPE;
+    wwreq_tercero       tab_puc.ind_req_tercero%TYPE;
+    wwarea_int          tab_areas.id_area%TYPE;
+    wwr                 RECORD;
+    wwdetalles          JSONB := '[]'::JSONB;
+    wwtotal             NUMERIC := 0;      -- lo que sale del banco
+    wwnetos             NUMERIC := 0;      -- suma de val_pago (control)
+    wwbenef             INTEGER := 0;
+    wwnom_benef         TEXT;
+    wwfec_max           DATE;
+    wwperiodo           TEXT;
+    wwconcepto          TEXT;
+    wwbeneficiario      TEXT;
+BEGIN
+    -- NULIDAD
+    IF wid_archivo_plano IS NULL OR wnum_lote IS NULL THEN
+        RAISE EXCEPTION 'Faltan el archivo plano o el lote';
+    END IF;
+
+    -- EL LOTE
+    SELECT MIN(a.tip_pago), COUNT(DISTINCT a.tip_pago), COUNT(a.id_pago) INTO wwtip, wwtipos, wwcant
+    FROM tab_pagos_contab_tescxp AS a
+    WHERE a.id_archivo_plano = wid_archivo_plano AND a.num_lote = wnum_lote;
+    IF wwcant = 0 THEN
+        RAISE EXCEPTION 'El lote % del archivo plano % no tiene pagos', wnum_lote, wid_archivo_plano;
+    END IF;
+    IF wwtipos > 1 THEN
+        RAISE EXCEPTION 'El lote % del archivo plano % mezcla tipos de pago', wnum_lote, wid_archivo_plano;
+    END IF;
+
+    -- EL ARCHIVO PLANO (de qué cuenta bancaria salió el dinero)
+    SELECT b.id_empresa, b.cta_empresa, b.nom_archivo INTO wwid_empresa, wwcta_empresa, wwnom_archivo
+    FROM tab_enc_archivo_plano AS b
+    WHERE b.id_archivo_plano = wid_archivo_plano;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El archivo plano % no existe', wid_archivo_plano;
+    END IF;
+
+    wwdoc       := fun_doc_pago_tescxp(wid_archivo_plano, wnum_lote);
+    wwusuario   := fun_usuario_contab_tescxp();
+    wwcta_banco := fun_cuenta_banco_tescxp(wwid_empresa, wwcta_empresa);
+
+    -- -------------------------------------------------------------------------
+    -- PAGO A PROVEEDORES: débito a proveedores por proveedor (con su NIT)
+    -- -------------------------------------------------------------------------
+    IF wwtip = 'CXP' THEN
+        wwcta := fun_cuenta_contab_tescxp('PROVEEDOR');
+        FOR wwr IN
+            SELECT d.id_proveedor AS id_benef, MAX(d.nom_tercero) AS nom_benef,
+                   SUM(p.val_pago) AS valor, MAX(p.fec_pago) AS fec_pago,
+                   STRING_AGG(p.id_factura::BIGINT::TEXT || '-' || p.id_cuota::INTEGER::TEXT, ', ' ORDER BY p.id_factura, p.id_cuota) AS cuotas
+            FROM tab_pagos_contab_tescxp AS q
+            JOIN tab_pagos_cxp AS p ON p.id_pago = q.id_pago
+            JOIN tab_det_archivo_plano AS d ON d.id_archivo_plano = p.id_archivo_plano AND d.id_cronograma = p.id_cronograma
+                                           AND d.id_factura = p.id_factura AND d.id_cuota = p.id_cuota
+            WHERE q.tip_pago = 'CXP' AND q.id_archivo_plano = wid_archivo_plano AND q.num_lote = wnum_lote
+              AND p.estado_pago = 2
+            GROUP BY d.id_proveedor
+            ORDER BY MAX(d.nom_tercero), d.id_proveedor
+        LOOP
+            wwbenef     := wwbenef + 1;
+            wwnom_benef := wwr.nom_benef;
+            wwtotal     := wwtotal + wwr.valor;
+            wwnetos     := wwnetos + wwr.valor;
+            wwfec_max   := GREATEST(wwfec_max, wwr.fec_pago);
+            wwdetalles  := wwdetalles || jsonb_build_array(jsonb_build_object(
+                'id_cod_puc',       wwcta,
+                'valor_debito',     wwr.valor,
+                'valor_credito',    0,
+                'descrip_det_comp', LEFT('Pago a ' || wwr.nom_benef || ' · fact.-cuota ' || wwr.cuotas || ' · ' || wwdoc, 200),
+                'id_tercero',       CASE WHEN fun_tercero_activo_tescxp(wwr.id_benef) THEN wwr.id_benef END));
+        END LOOP;
+        wwconcepto     := 'Pago a proveedores · archivo plano #' || wid_archivo_plano::BIGINT || ' (' || wwnom_archivo || ')';
+        wwbeneficiario := CASE WHEN wwbenef = 1 THEN wwnom_benef ELSE wwbenef || ' proveedores' END;
+
+    -- -------------------------------------------------------------------------
+    -- PAGO DE NÓMINA: débito a salarios por pagar por empleado (con su documento)
+    -- -------------------------------------------------------------------------
+    ELSIF wwtip = 'NOM' THEN
+        wwcta := fun_cuenta_contab_tescxp('NOMINA');
+        SELECT a.ind_req_tercero INTO wwreq_tercero FROM tab_puc AS a WHERE a.id_cod_puc = wwcta AND a.ind_borrado = FALSE;
+        FOR wwr IN
+            SELECT p.id_empleado AS id_benef, MAX(d.nom_empleado) AS nom_benef,
+                   SUM(p.val_pago) AS valor, MAX(p.fec_pago) AS fec_pago,
+                   MIN(p.ano_nomina::INTEGER::TEXT || '-' || LPAD(p.mes_nomina::INTEGER::TEXT, 2, '0') || ' Q' || p.val_periodo::INTEGER::TEXT) AS periodo
+            FROM tab_pagos_contab_tescxp AS q
+            JOIN tab_pagos_nomina AS p ON p.id_pago_nomina = q.id_pago
+            JOIN tab_det_archivo_nomina AS d ON d.id_archivo_plano = p.id_archivo_plano AND d.ano_nomina = p.ano_nomina
+                                            AND d.mes_nomina = p.mes_nomina AND d.val_periodo = p.val_periodo
+                                            AND d.id_empleado = p.id_empleado
+            WHERE q.tip_pago = 'NOM' AND q.id_archivo_plano = wid_archivo_plano AND q.num_lote = wnum_lote
+              AND p.estado_pago = 2
+            GROUP BY p.id_empleado
+            ORDER BY MAX(d.nom_empleado), p.id_empleado
+        LOOP
+            wwbenef     := wwbenef + 1;
+            wwnom_benef := wwr.nom_benef;
+            wwtotal     := wwtotal + wwr.valor;
+            wwnetos     := wwnetos + wwr.valor;
+            wwfec_max   := GREATEST(wwfec_max, wwr.fec_pago);
+            wwperiodo   := COALESCE(wwperiodo, wwr.periodo);
+            IF wwreq_tercero THEN
+                IF NOT fun_tercero_activo_tescxp(wwr.id_benef) THEN
+                    RAISE EXCEPTION 'El empleado % (documento %) no está registrado o está inactivo en Terceros, y la cuenta % lo exige. Pida que lo registren en Terceros con el mismo documento',
+                                    wwr.nom_benef, wwr.id_benef, wwcta;
+                END IF;
+                wwdetalles := wwdetalles || jsonb_build_array(jsonb_build_object(
+                    'id_cod_puc',       wwcta,
+                    'valor_debito',     wwr.valor,
+                    'valor_credito',    0,
+                    'descrip_det_comp', LEFT('Nómina ' || wwr.periodo || ' · ' || wwr.nom_benef || ' · ' || wwdoc, 200),
+                    'id_tercero',       wwr.id_benef));
+            END IF;
+        END LOOP;
+        -- La cuenta no pide tercero: una sola línea con el total
+        IF NOT wwreq_tercero AND wwtotal > 0 THEN
+            wwdetalles := wwdetalles || jsonb_build_array(jsonb_build_object(
+                'id_cod_puc',       wwcta,
+                'valor_debito',     wwtotal,
+                'valor_credito',    0,
+                'descrip_det_comp', LEFT('Nómina ' || COALESCE(wwperiodo, '') || ' · ' || wwbenef || ' empleado(s) · ' || wwdoc, 200)));
+        END IF;
+        wwconcepto     := 'Pago de nómina ' || COALESCE(wwperiodo, '') || ' · archivo plano #' || wid_archivo_plano::BIGINT || ' (' || wwnom_archivo || ')';
+        wwbeneficiario := CASE WHEN wwbenef = 1 THEN wwnom_benef ELSE wwbenef || ' empleados' END;
+
+    -- -------------------------------------------------------------------------
+    -- PAGO A INVERSORES: capital e interés al débito, retención y banco al crédito
+    -- -------------------------------------------------------------------------
+    ELSE
+        wwcta_cap  := fun_cuenta_contab_tescxp('INV_CAPITAL');
+        wwcta_int  := fun_cuenta_contab_tescxp('INV_INTERES');
+        wwcta_ret  := fun_cuenta_contab_tescxp('INV_RETEFTE');
+        wwarea_int := CASE WHEN LEFT(wwcta_int, 1) IN ('5', '6', '7') THEN fun_area_gasto_tescxp(wwusuario) END;
+        FOR wwr IN
+            SELECT d.id_inversor AS id_benef, MAX(d.nom_inversor) AS nom_benef,
+                   SUM(c.val_capital) AS capital, SUM(c.val_interes) AS interes, SUM(c.val_retencion) AS retencion,
+                   SUM(p.val_pago) AS valor, MAX(p.fec_pago) AS fec_pago,
+                   STRING_AGG(d.id_proyecto || '/' || d.id_cuota::INTEGER::TEXT, ', ' ORDER BY d.id_proyecto, d.id_cuota) AS cuotas,
+                   BOOL_AND(c.val_capital + c.val_interes - c.val_retencion = p.val_pago) AS cuadra
+            FROM tab_pagos_contab_tescxp AS q
+            JOIN tab_pagos_inversion AS p ON p.id_pago_inversion = q.id_pago
+            JOIN tab_det_archivo_inversion AS d ON d.id_archivo_plano = p.id_archivo_plano AND d.id_proyecto = p.id_proyecto
+                                               AND d.id_inversor = p.id_inversor AND d.id_cuota = p.id_cuota
+            JOIN tab_cuotas_inversion AS c ON c.id_proyecto = p.id_proyecto AND c.id_inversor = p.id_inversor AND c.id_cuota = p.id_cuota
+            WHERE q.tip_pago = 'INV' AND q.id_archivo_plano = wid_archivo_plano AND q.num_lote = wnum_lote
+              AND p.estado_pago = 2
+            GROUP BY d.id_inversor
+            ORDER BY MAX(d.nom_inversor), d.id_inversor
+        LOOP
+            IF NOT wwr.cuadra THEN
+                RAISE EXCEPTION 'Las cuotas % del inversor % no cuadran: lo pagado no es capital + interés − retención. Revíselas con Financiación',
+                                wwr.cuotas, wwr.nom_benef;
+            END IF;
+            wwbenef     := wwbenef + 1;
+            wwnom_benef := wwr.nom_benef;
+            wwtotal     := wwtotal + wwr.valor;
+            wwnetos     := wwnetos + wwr.valor;
+            wwfec_max   := GREATEST(wwfec_max, wwr.fec_pago);
+            IF wwr.capital > 0 THEN
+                wwdetalles := wwdetalles || jsonb_build_array(jsonb_build_object(
+                    'id_cod_puc',       wwcta_cap,
+                    'valor_debito',     wwr.capital,
+                    'valor_credito',    0,
+                    'descrip_det_comp', LEFT('Capital · ' || wwr.nom_benef || ' · cuota ' || wwr.cuotas || ' · ' || wwdoc, 200),
+                    'id_tercero',       wwr.id_benef));
+            END IF;
+            IF wwr.interes > 0 THEN
+                wwdetalles := wwdetalles || jsonb_build_array(jsonb_build_object(
+                    'id_cod_puc',       wwcta_int,
+                    'valor_debito',     wwr.interes,
+                    'valor_credito',    0,
+                    'descrip_det_comp', LEFT('Intereses · ' || wwr.nom_benef || ' · cuota ' || wwr.cuotas || ' · ' || wwdoc, 200),
+                    'id_tercero',       wwr.id_benef,
+                    'id_area',          wwarea_int));
+            END IF;
+            IF wwr.retencion > 0 THEN
+                wwdetalles := wwdetalles || jsonb_build_array(jsonb_build_object(
+                    'id_cod_puc',       wwcta_ret,
+                    'valor_debito',     0,
+                    'valor_credito',    wwr.retencion,
+                    'descrip_det_comp', LEFT('Retención en la fuente · ' || wwr.nom_benef || ' · ' || wwdoc, 200),
+                    'id_tercero',       wwr.id_benef));
+            END IF;
+        END LOOP;
+        wwconcepto     := 'Pago a inversores · archivo plano #' || wid_archivo_plano::BIGINT || ' (' || wwnom_archivo || ')';
+        wwbeneficiario := CASE WHEN wwbenef = 1 THEN wwnom_benef ELSE wwbenef || ' inversores' END;
+    END IF;
+
+    IF wwtotal <= 0 OR wwbenef = 0 THEN
+        RAISE EXCEPTION 'El lote % del archivo plano % no tiene pagos aprobados por el banco', wnum_lote, wid_archivo_plano;
+    END IF;
+    IF wwtotal <> wwnetos THEN
+        RAISE EXCEPTION 'El total del lote (%) no coincide con la suma de los pagos (%)', wwtotal, wwnetos;
+    END IF;
+
+    -- CRÉDITO AL BANCO: el total que salió de la cuenta bancaria del archivo
+    wwdetalles := wwdetalles || jsonb_build_array(jsonb_build_object(
+        'id_cod_puc',       wwcta_banco,
+        'valor_debito',     0,
+        'valor_credito',    wwtotal,
+        'descrip_det_comp', LEFT('Salida de la cuenta bancaria ' || wwcta_empresa || ' · ' || wwdoc, 200)));
+
+    -- OPERACIÓN: guarda el comprobante PENDIENTE (valida cuentas, terceros, áreas y cuadre)
+    RETURN QUERY
+    SELECT r.num_comprobante, r.val_doc_origen
+    FROM fun_insert_comprobante_tescxp(wwtip, wid_archivo_plano, wnum_lote, COALESCE(wfecha, wwfec_max, CURRENT_DATE),
+                                       LEFT(wwconcepto, 200), LEFT(wwbeneficiario, 120), wwcant,
+                                       wwdetalles, wwusuario) AS r;
+
+EXCEPTION
+    -- Un solo mensaje, con el archivo en el texto
+    WHEN OTHERS THEN
+        RAISE EXCEPTION 'No se pudo generar el comprobante contable del archivo plano #% (lote %): %',
+                        wid_archivo_plano, wnum_lote, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', '');
+END;
+$$
+LANGUAGE PLPGSQL;
+
+CREATE OR REPLACE FUNCTION fun_procesar_cola_contab_tescxp(
+    wid_archivo_plano   tab_pagos_contab_tescxp.id_archivo_plano%TYPE
+) RETURNS INTEGER AS
+$$
+DECLARE
+    wclave_lock     BIGINT := 930028;
+    wwtip           tab_pagos_contab_tescxp.tip_pago%TYPE;
+    wwtam           INTEGER;
+    wwbase          INTEGER;
+    wwinicio        INTEGER;
+    wwlote          INTEGER;
+    wwgenerados     INTEGER := 0;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM tab_pagos_contab_tescxp AS a
+                   WHERE a.id_archivo_plano = wid_archivo_plano AND a.num_lote IS NULL) THEN
+        RETURN 0;
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(wclave_lock);
+
+    SELECT COALESCE(MAX(b.num_lote), 0) INTO wwbase
+    FROM tab_pagos_contab_tescxp AS b
+    WHERE b.id_archivo_plano = wid_archivo_plano;
+    wwinicio := wwbase;
+
+    FOR wwtip IN
+        SELECT DISTINCT c.tip_pago FROM tab_pagos_contab_tescxp AS c
+        WHERE c.id_archivo_plano = wid_archivo_plano AND c.num_lote IS NULL
+        ORDER BY c.tip_pago
+    LOOP
+        -- Beneficiarios por comprobante: 1 línea cada uno (inversores: hasta 3) + la del banco
+        wwtam := CASE WHEN wwtip = 'INV' THEN 60 ELSE 190 END;
+
+        UPDATE tab_pagos_contab_tescxp AS q
+           SET num_lote = wwbase + g.grupo
+          FROM (SELECT x.id_pago, ((DENSE_RANK() OVER (ORDER BY x.benef)) - 1) / wwtam + 1 AS grupo
+                  FROM (SELECT y.id_pago,
+                               CASE y.tip_pago
+                                    WHEN 'CXP' THEN (SELECT e.id_proveedor FROM tab_pagos_cxp AS p
+                                                       JOIN tab_det_archivo_plano AS e ON e.id_archivo_plano = p.id_archivo_plano
+                                                        AND e.id_cronograma = p.id_cronograma AND e.id_factura = p.id_factura
+                                                        AND e.id_cuota = p.id_cuota
+                                                      WHERE p.id_pago = y.id_pago)
+                                    WHEN 'NOM' THEN (SELECT p.id_empleado FROM tab_pagos_nomina AS p WHERE p.id_pago_nomina = y.id_pago)
+                                    ELSE            (SELECT p.id_inversor FROM tab_pagos_inversion AS p WHERE p.id_pago_inversion = y.id_pago)
+                               END AS benef
+                          FROM tab_pagos_contab_tescxp AS y
+                         WHERE y.id_archivo_plano = wid_archivo_plano AND y.num_lote IS NULL AND y.tip_pago = wwtip) AS x) AS g
+         WHERE q.tip_pago = wwtip AND q.id_pago = g.id_pago;
+
+        SELECT MAX(h.num_lote) INTO wwbase
+        FROM tab_pagos_contab_tescxp AS h
+        WHERE h.id_archivo_plano = wid_archivo_plano;
+    END LOOP;
+
+    -- Un comprobante por cada lote nuevo
+    FOR wwlote IN wwinicio + 1 .. wwbase LOOP
+        PERFORM fun_generar_comprobante_pagos_tescxp(wid_archivo_plano, wwlote::NUMERIC, NULL::DATE);
+        wwgenerados := wwgenerados + 1;
+    END LOOP;
+    RETURN wwgenerados;
+END;
+$$
+LANGUAGE PLPGSQL;
+
+CREATE OR REPLACE FUNCTION fun_encolar_pagos_aprobados_tescxp(
+    wfec_desde      DATE
+) RETURNS INTEGER AS
+$$
+DECLARE
+    wwarchivo       tab_pagos_contab_tescxp.id_archivo_plano%TYPE;
+    wwgenerados     INTEGER := 0;
+BEGIN
+    IF wfec_desde IS NULL THEN
+        RAISE EXCEPTION 'Indique desde qué fecha de pago se contabilizan los pagos';
+    END IF;
+
+    INSERT INTO tab_pagos_contab_tescxp (tip_pago, id_pago, id_archivo_plano)
+    SELECT 'CXP', p.id_pago, p.id_archivo_plano FROM tab_pagos_cxp AS p
+     WHERE p.estado_pago = 2 AND p.fec_pago >= wfec_desde
+       AND EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS t WHERE t.tip_pago = 'CXP' AND t.ind_genera)
+    UNION ALL
+    SELECT 'NOM', p.id_pago_nomina, p.id_archivo_plano FROM tab_pagos_nomina AS p
+     WHERE p.estado_pago = 2 AND p.fec_pago >= wfec_desde
+       AND EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS t WHERE t.tip_pago = 'NOM' AND t.ind_genera)
+    UNION ALL
+    SELECT 'INV', p.id_pago_inversion, p.id_archivo_plano FROM tab_pagos_inversion AS p
+     WHERE p.estado_pago = 2 AND p.fec_pago >= wfec_desde
+       AND EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS t WHERE t.tip_pago = 'INV' AND t.ind_genera)
+    ON CONFLICT (tip_pago, id_pago) DO NOTHING;
+
+    FOR wwarchivo IN
+        SELECT DISTINCT a.id_archivo_plano FROM tab_pagos_contab_tescxp AS a
+        WHERE a.num_lote IS NULL ORDER BY a.id_archivo_plano
+    LOOP
+        wwgenerados := wwgenerados + fun_procesar_cola_contab_tescxp(wwarchivo);
+    END LOOP;
+    RETURN wwgenerados;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
+LANGUAGE PLPGSQL;
+
+CREATE OR REPLACE FUNCTION fun_regenerar_comprobante_tescxp(
+    wnum_comprobante    tab_enc_comprobantes_tescxp.num_comprobante%TYPE,
+    wid_tipcomprobante  tab_enc_comprobantes_tescxp.id_tipcomprobante%TYPE
+) RETURNS TABLE (
+    num_comprobante     tab_enc_comprobantes_tescxp.num_comprobante%TYPE,
+    val_doc_origen      tab_enc_comprobantes_tescxp.val_doc_origen%TYPE
+) AS
+$$
+DECLARE
+    wwind_estado        tab_enc_comprobantes_tescxp.ind_estado%TYPE;
+    wwdoc_origen        tab_enc_comprobantes_tescxp.val_doc_origen%TYPE;
+    wwid_archivo        tab_enc_comprobantes_tescxp.id_archivo_plano%TYPE;
+    wwnum_lote          tab_enc_comprobantes_tescxp.num_lote%TYPE;
+BEGIN
+    -- NULIDAD
+    IF wnum_comprobante IS NULL OR wid_tipcomprobante IS NULL THEN
+        RAISE EXCEPTION 'Falta el número o el tipo del comprobante';
+    END IF;
+
+    -- EXISTENCIA Y ESTADO
+    SELECT a.ind_estado, a.val_doc_origen, a.id_archivo_plano, a.num_lote
+      INTO wwind_estado, wwdoc_origen, wwid_archivo, wwnum_lote
+    FROM tab_enc_comprobantes_tescxp AS a
+    WHERE a.num_comprobante = wnum_comprobante AND a.id_tipcomprobante = wid_tipcomprobante;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El comprobante % de tipo % no existe', wnum_comprobante, wid_tipcomprobante;
+    END IF;
+    IF wwind_estado <> 'REVERTIDO' THEN
+        RAISE EXCEPTION 'Solo se genera de nuevo un comprobante revertido (el % está %)',
+                        wwdoc_origen, LOWER(wwind_estado);
+    END IF;
+
+    -- DUPLICADO: el lote no puede tener ya otro vigente
+    IF EXISTS (SELECT 1 FROM tab_enc_comprobantes_tescxp AS b
+               WHERE b.val_doc_origen = wwdoc_origen AND b.ind_estado <> 'REVERTIDO') THEN
+        RAISE EXCEPTION 'El documento % ya tiene un comprobante vigente', wwdoc_origen;
+    END IF;
+
+    -- OPERACIÓN: el mismo generador del pago, con las cuentas de hoy y la fecha de hoy
+    RETURN QUERY
+    SELECT c.num_comprobante, c.val_doc_origen
+    FROM fun_generar_comprobante_pagos_tescxp(wwid_archivo, wwnum_lote, CURRENT_DATE) AS c;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
+END;
+$$
 LANGUAGE PLPGSQL;

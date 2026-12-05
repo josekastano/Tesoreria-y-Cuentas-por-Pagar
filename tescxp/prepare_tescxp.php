@@ -25,6 +25,8 @@
  *       tab_det_archivo_nomina / tab_pagos_nomina      (Tablas 11.1-11.3, 12 y 16)
  *  14.  Inversiones: tab_det_archivo_inversion / tab_pagos_inversion (Tablas 18 y 19)
  *  15.  Consultas que estaban escritas en las páginas (22-nov-2026)
+ *  16.  Comprobantes contables (04-dic-2026): cuentas PUC de Parámetros y
+ *       pantalla comprobantes_tescxp.php (tab_*_comprobantes_tescxp)
  *
  * ---------------------------------------------------------------------------
  * CONVENCIÓN DE ESTADOS DE PAGO (tab_pagos_cxp.estado_pago)
@@ -2493,6 +2495,129 @@ try {
            FROM  tab_cuentasxpagar
           WHERE  id_ordencompra IS NOT NULL
           GROUP BY id_ordencompra"
+    );
+
+    // =========================================================================
+    // 16. COMPROBANTES CONTABLES DE TESORERÍA  (04-dic-2026)
+    //     Guía «Comprobantes contables de cada módulo». Scripts en
+    //     scripts/comprobantes/ (o todo junto en scripts/migracion_comprobantes_tescxp_v1.0.sql).
+    //     Si la migración no se ha corrido, estas consultas fallan al ejecutarse
+    //     (no al prepararse): las pantallas lo capturan y muestran un aviso.
+    // =========================================================================
+
+    // ---- PARÁMETROS › CUENTAS PUC: cuenta por concepto (NULL = sin configurar) ----
+    // Sin parámetros. Columnas: id_concepto, nom_concepto, ind_natura, id_cod_puc, nom_cuenta
+    $list_cuentas_contab_tescxp = $pdo->prepare(
+        "SELECT a.id_concepto, a.nom_concepto, a.ind_natura, a.id_cod_puc, b.nom_cuenta
+           FROM tab_cuentas_contab_tescxp AS a
+      LEFT JOIN tab_puc AS b ON b.id_nivel = a.id_nivel AND b.id_cod_puc = a.id_cod_puc
+          ORDER BY a.val_orden"
+    );
+
+    // ---- Cuentas del PUC que se pueden elegir en cada concepto (mismas reglas de la validación) ----
+    // Sin parámetros. Columnas: id_concepto, id_cod_puc, nom_cuenta
+    $list_puc_cuentas_tescxp = $pdo->prepare(
+        "SELECT a.id_concepto, a.id_cod_puc, a.nom_cuenta
+           FROM fun_list_cuentas_contab_tescxp() AS a"
+    );
+
+    // ---- Guarda la cuenta de un concepto (si no sirve, la función dice por qué) ----
+    // Parámetros: :id_concepto, :id_cod_puc
+    $upd_cuentas_contab_tescxp = $pdo->prepare(
+        "SELECT fun_update_cuentas_contab_tescxp(:id_concepto, :id_cod_puc)"
+    );
+
+    // ---- Cuentas bancarias de la empresa con su cuenta del PUC (NULL = usa la general BANCO) ----
+    // Sin parámetros. Columnas: id_empresa, cta_empresa, ind_tipocuenta, nom_banco, id_cod_puc, nom_cuenta
+    $list_ctas_empresa_contab_tescxp = $pdo->prepare(
+        "SELECT c.id_empresa, c.cta_empresa, c.ind_tipocuenta, b.nom_banco, m.id_cod_puc, p.nom_cuenta
+           FROM tab_ctas_empresa AS c
+           JOIN tab_bancos AS b ON b.id_banco = c.id_banco
+      LEFT JOIN tab_ctas_empresa_contab_tescxp AS m ON m.id_empresa = c.id_empresa AND m.cta_empresa = c.cta_empresa
+      LEFT JOIN tab_puc AS p ON p.id_nivel = m.id_nivel AND p.id_cod_puc = m.id_cod_puc
+          WHERE c.ind_borrado = FALSE
+          ORDER BY b.nom_banco, c.cta_empresa"
+    );
+
+    // ---- Guarda la cuenta del PUC de una cuenta bancaria ('' = usar la general) ----
+    // Parámetros: :id_empresa, :cta_empresa, :id_cod_puc
+    $upd_cta_empresa_contab_tescxp = $pdo->prepare(
+        "SELECT fun_update_cta_empresa_contab_tescxp(:id_empresa, :cta_empresa, :id_cod_puc)"
+    );
+
+    // ---- Qué pagos contabiliza Tesorería (proveedores, nómina, inversores) ----
+    // Sin parámetros. Columnas: tip_pago, nom_tipo, id_tipcomprobante, nom_tipcomprobante, ind_genera
+    $list_tipos_pago_contab_tescxp = $pdo->prepare(
+        "SELECT a.tip_pago, a.nom_tipo, a.id_tipcomprobante, t.nom_tipcomprobante, a.ind_genera
+           FROM tab_tipos_pago_contab_tescxp AS a
+      LEFT JOIN tab_tip_comprobantes AS t ON t.id_tipcomprobante = a.id_tipcomprobante
+          ORDER BY a.val_orden"
+    );
+
+    // ---- Enciende o apaga un tipo de pago. Parámetros: :tip_pago, :ind_genera (texto 'true' / 'false') ----
+    $upd_tipo_pago_contab_tescxp = $pdo->prepare(
+        "SELECT fun_update_tipo_pago_contab_tescxp(:tip_pago, CAST(:ind_genera AS BOOLEAN))"
+    );
+
+    // ---- PANTALLA COMPROBANTES CONTABLES: todos los comprobantes con sus líneas (JSON) ----
+    // y si su fecha está fuera de los períodos que Contabilidad recibe (solo los que faltan por enviar).
+    // Sin parámetros.
+    $list_comprobantes_tescxp = $pdo->prepare(
+        "SELECT a.num_comprobante, a.id_tipcomprobante, t.nom_tipcomprobante, a.val_doc_origen, a.tip_pago,
+                a.id_archivo_plano, ap.nom_archivo, a.num_lote, a.id_empresa, a.cta_empresa, a.val_beneficiario, a.cant_pagos,
+                TO_CHAR(a.fecha_comprobante, 'YYYY-MM-DD') AS fecha_comprobante, a.val_concepto,
+                a.total_debe, a.ind_estado, a.txt_motivo, a.num_comp_contab, a.num_oficial_contab,
+                TO_CHAR(a.fec_envio AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fec_envio, a.usuario_envio,
+                a.usuario_crea, TO_CHAR(a.fec_crea AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fec_crea,
+                ae.nom_area AS nom_area_elabora,
+                CASE WHEN a.ind_estado IN ('PENDIENTE', 'RECHAZADO')
+                     THEN NOT COALESCE((SELECT p.ind_recibe FROM fun_periodo_recibe_comprobantes(a.fecha_comprobante) AS p), FALSE)
+                     ELSE FALSE END AS ind_fuera_periodo,
+                (SELECT json_agg(json_build_object(
+                            'num_linea', d.num_linea, 'id_cod_puc', d.id_cod_puc, 'nom_cuenta', pu.nom_cuenta,
+                            'descrip', d.descrip_det_comp, 'debito', d.valor_debito, 'credito', d.valor_credito,
+                            'id_tercero', d.id_tercero, 'nom_tercero', te.nom_tercero, 'nom_area', ar.nom_area) ORDER BY d.num_linea)
+                   FROM tab_det_comprobantes_tescxp AS d
+                   JOIN tab_puc AS pu ON pu.id_nivel = d.id_nivel AND pu.id_cod_puc = d.id_cod_puc
+              LEFT JOIN tab_terceros AS te ON te.id_tercero = d.id_tercero
+              LEFT JOIN tab_areas AS ar ON ar.id_area = d.id_area
+                  WHERE d.num_comprobante = a.num_comprobante AND d.id_tipcomprobante = a.id_tipcomprobante) AS lineas
+           FROM tab_enc_comprobantes_tescxp AS a
+           JOIN tab_tip_comprobantes AS t ON t.id_tipcomprobante = a.id_tipcomprobante
+           JOIN tab_enc_archivo_plano AS ap ON ap.id_archivo_plano = a.id_archivo_plano
+      LEFT JOIN tab_areas AS ae ON ae.id_area = a.id_area
+          ORDER BY a.fec_crea DESC, a.num_comprobante DESC"
+    );
+
+    // ---- Pasa a REVERTIDO los ENVIADOS que Contabilidad devolvió por su cuenta. Columna: cantidad ----
+    $sincronizar_comprobantes_tescxp = $pdo->prepare(
+        "SELECT fun_sincronizar_comprobantes_tescxp() AS cantidad"
+    );
+
+    // ---- Período que Contabilidad está recibiendo hoy. Columnas: ind_recibe, anio_periodo, mes_periodo, txt_mensaje ----
+    $get_periodo_contab_tescxp = $pdo->prepare(
+        "SELECT a.ind_recibe, a.anio_periodo, a.mes_periodo, a.txt_mensaje
+           FROM fun_periodo_recibe_comprobantes(CURRENT_DATE) AS a"
+    );
+
+    // ---- Envía los pendientes y rechazados. Parámetro: :usuario. Una fila por comprobante:
+    //      num_comprobante, id_tipcomprobante, val_doc_origen, ind_resultado (ENVIADO | RECHAZADO | FUERA_PERIODO),
+    //      txt_mensaje, num_oficial_contab
+    $enviar_comprobantes_tescxp = $pdo->prepare(
+        "SELECT a.num_comprobante, a.id_tipcomprobante, a.val_doc_origen, a.ind_resultado, a.txt_mensaje, a.num_oficial_contab
+           FROM fun_enviar_comprobantes_tescxp(:usuario) AS a"
+    );
+
+    // ---- Pide a Contabilidad la reversión de uno ENVIADO. Parámetros: :num, :tipo, :motivo, :usuario ----
+    $revertir_comprobante_tescxp = $pdo->prepare(
+        "SELECT fun_revertir_comprobante_tescxp(:num, CAST(:tipo AS SMALLINT), :motivo, :usuario)"
+    );
+
+    // ---- Genera de nuevo el de un lote REVERTIDO. Parámetros: :num, :tipo.
+    //      Columnas: num_comprobante, val_doc_origen (el nuevo)
+    $regenerar_comprobante_tescxp = $pdo->prepare(
+        "SELECT a.num_comprobante, a.val_doc_origen
+           FROM fun_regenerar_comprobante_tescxp(:num, CAST(:tipo AS SMALLINT)) AS a"
     );
 
 } catch (PDOException $e) {

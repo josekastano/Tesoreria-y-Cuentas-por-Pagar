@@ -556,14 +556,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $aplicadas++;
                 $aplicadas_tipo[$accion['tipo']]++;
             }
-            $pdo->commit();
+            // (04-dic) Al confirmar, la base genera el comprobante contable de los
+            // pagos aprobados (un trigger diferido por archivo plano). Si no lo puede
+            // armar (falta una cuenta en Parámetros › Cuentas PUC, un empleado no está
+            // en Terceros...), el COMMIT falla y no se aplica ningún pago.
+            try {
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                $respuesta['success']   = false;
+                $respuesta['aplicadas'] = 0;
+                $respuesta['omitidas']  = ['Comprobante contable: ' . erp_limpiar_error_pg($e)];
+                $respuesta['message']   = 'No se aplicó ningún pago: no se pudo generar el comprobante contable. Corrija lo indicado y vuelva a importar el archivo completo.';
+                responder_json($respuesta);
+            }
 
             $respuesta['success']         = true;
             $respuesta['aplicadas']       = $aplicadas;
             $respuesta['aplicadas_tipo']  = $aplicadas_tipo;
             $respuesta['omitidas']        = [];
             $respuesta['inconsistencias'] = [];
-            $respuesta['message']         = "Se registraron los {$aplicadas} pago(s) de la respuesta del banco.";
+            $respuesta['message']         = "Se registraron los {$aplicadas} pago(s) de la respuesta del banco. "
+                                          . "El comprobante contable de los aprobados quedó en Comprobantes Contables, pendiente por enviar.";
             responder_json($respuesta);
         }
 

@@ -32,7 +32,14 @@ BEGIN
                                 'fun_actualizar_saldo_proveedor',
                                 'fun_bloquear_nomina_enviada',
                                 'fun_bitacora_solo_insert',
-                                'fun_usuario_inconsistencia') LOOP
+                                'fun_usuario_inconsistencia',
+                                -- (04-dic) comprobantes contables
+                                'fun_trg_proteger_comprobantes_tescxp',
+                                'fun_trg_proteger_det_comprobantes_tescxp',
+                                'fun_trg_cuadre_comprobantes_tescxp',
+                                'fun_trg_proteger_pagos_contab_tescxp',
+                                'fun_trg_encolar_pago_tescxp',
+                                'fun_trg_lote_pagos_tescxp') LOOP
         EXECUTE 'DROP FUNCTION ' || r.fn || ' CASCADE';
     END LOOP;
 END $$;
@@ -567,3 +574,232 @@ LANGUAGE PLPGSQL;
 DROP TRIGGER IF EXISTS trg_usuario_inconsistencia ON tab_inconsistencias_respuesta;
 CREATE TRIGGER trg_usuario_inconsistencia BEFORE INSERT ON tab_inconsistencias_respuesta
 FOR EACH ROW EXECUTE FUNCTION fun_usuario_inconsistencia();
+
+
+-- =========================================================================
+-- 12. (04-dic) COMPROBANTES CONTABLES DE TESORERÍA
+-- Guía «Comprobantes contables de cada módulo».
+--   a) Protecciones: los comprobantes no se borran; lo que los identifica y
+--      valoriza no cambia; solo transiciones de estado válidas; las líneas solo
+--      se agregan a uno PENDIENTE; al final de la transacción deben cuadrar.
+--   b) EL EVENTO: el banco APRUEBA un pago (estado_pago = 2) → se anota en
+--      tab_pagos_contab_tescxp; al final de la transacción (trigger diferido)
+--      se arma el lote del archivo plano y se genera su comprobante con
+--      fun_procesar_cola_contab_tescxp (fun_inserts_tescxp.sql). Si no se puede
+--      generar (falta una cuenta...), la transacción no se confirma.
+-- =========================================================================
+
+-- 12.1 Encabezado: nada se borra, nada de lo que lo identifica cambia
+CREATE OR REPLACE FUNCTION fun_trg_proteger_comprobantes_tescxp() RETURNS TRIGGER AS
+$$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'Los comprobantes de Tesorería no se borran ni se anulan: el comprobante % (tipo %), una vez enviado, se puede revertir en Contabilidad',
+                        OLD.num_comprobante, OLD.id_tipcomprobante;
+    END IF;
+
+    -- Lo que identifica y valoriza el comprobante nunca cambia
+    IF NEW.num_comprobante   IS DISTINCT FROM OLD.num_comprobante   OR
+       NEW.id_tipcomprobante IS DISTINCT FROM OLD.id_tipcomprobante OR
+       NEW.val_doc_origen    IS DISTINCT FROM OLD.val_doc_origen    OR
+       NEW.tip_pago          IS DISTINCT FROM OLD.tip_pago          OR
+       NEW.id_archivo_plano  IS DISTINCT FROM OLD.id_archivo_plano  OR
+       NEW.num_lote          IS DISTINCT FROM OLD.num_lote          OR
+       NEW.id_empresa        IS DISTINCT FROM OLD.id_empresa        OR
+       NEW.cta_empresa       IS DISTINCT FROM OLD.cta_empresa       OR
+       NEW.val_beneficiario  IS DISTINCT FROM OLD.val_beneficiario  OR
+       NEW.cant_pagos        IS DISTINCT FROM OLD.cant_pagos        OR
+       NEW.fecha_comprobante IS DISTINCT FROM OLD.fecha_comprobante OR
+       NEW.val_concepto      IS DISTINCT FROM OLD.val_concepto      OR
+       NEW.total_debe        IS DISTINCT FROM OLD.total_debe        OR
+       NEW.total_haber       IS DISTINCT FROM OLD.total_haber       OR
+       NEW.usuario_crea      IS DISTINCT FROM OLD.usuario_crea      OR
+       NEW.id_area           IS DISTINCT FROM OLD.id_area           OR
+       NEW.fec_crea          IS DISTINCT FROM OLD.fec_crea THEN
+        RAISE EXCEPTION 'El comprobante % de Tesorería no se puede modificar: si está errado, envíelo, pida la reversión y genérelo de nuevo', OLD.val_doc_origen;
+    END IF;
+
+    -- Estados finales
+    IF OLD.ind_estado = 'REVERTIDO' THEN
+        RAISE EXCEPTION 'El comprobante % ya está % y no admite cambios', OLD.val_doc_origen, LOWER(OLD.ind_estado);
+    END IF;
+
+    -- Transiciones válidas
+    IF NEW.ind_estado IS DISTINCT FROM OLD.ind_estado AND NOT (
+           (OLD.ind_estado = 'PENDIENTE' AND NEW.ind_estado IN ('ENVIADO', 'RECHAZADO')) OR
+           (OLD.ind_estado = 'RECHAZADO' AND NEW.ind_estado = 'ENVIADO') OR
+           (OLD.ind_estado = 'ENVIADO'   AND NEW.ind_estado = 'REVERTIDO')) THEN
+        RAISE EXCEPTION 'El comprobante % no puede pasar de % a %', OLD.val_doc_origen, OLD.ind_estado, NEW.ind_estado;
+    END IF;
+
+    -- Enviado: solo puede pasar a REVERTIDO; los datos del envío quedan fijos
+    IF OLD.ind_estado = 'ENVIADO' AND (
+           NEW.ind_estado IS NOT DISTINCT FROM OLD.ind_estado OR
+           NEW.num_comp_contab    IS DISTINCT FROM OLD.num_comp_contab    OR
+           NEW.num_oficial_contab IS DISTINCT FROM OLD.num_oficial_contab OR
+           NEW.fec_envio          IS DISTINCT FROM OLD.fec_envio          OR
+           NEW.usuario_envio      IS DISTINCT FROM OLD.usuario_envio) THEN
+        RAISE EXCEPTION 'El comprobante % ya está en Contabilidad y no se modifica: solo se puede revertir', OLD.val_doc_origen;
+    END IF;
+
+    RETURN NEW;
+END;
+$$
+LANGUAGE PLPGSQL;
+
+DROP TRIGGER IF EXISTS tri_proteger_comprobantes_tescxp ON tab_enc_comprobantes_tescxp;
+CREATE TRIGGER tri_proteger_comprobantes_tescxp BEFORE UPDATE OR DELETE ON tab_enc_comprobantes_tescxp
+FOR EACH ROW EXECUTE FUNCTION fun_trg_proteger_comprobantes_tescxp();
+
+-- 12.2 Líneas: no se modifican ni se borran; solo se agregan a uno PENDIENTE
+CREATE OR REPLACE FUNCTION fun_trg_proteger_det_comprobantes_tescxp() RETURNS TRIGGER AS
+$$
+DECLARE
+    wwind_estado    tab_enc_comprobantes_tescxp.ind_estado%TYPE;
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        RAISE EXCEPTION 'Las líneas de un comprobante de Tesorería no se modifican ni se borran: si está errado, envíelo, pida la reversión y genérelo de nuevo';
+    END IF;
+
+    SELECT a.ind_estado INTO wwind_estado
+    FROM tab_enc_comprobantes_tescxp AS a
+    WHERE a.num_comprobante = NEW.num_comprobante AND a.id_tipcomprobante = NEW.id_tipcomprobante;
+    IF wwind_estado IS DISTINCT FROM 'PENDIENTE' THEN
+        RAISE EXCEPTION 'Solo se agregan líneas a un comprobante PENDIENTE (el % de tipo % está %)',
+                        NEW.num_comprobante, NEW.id_tipcomprobante, COALESCE(wwind_estado, 'sin crear');
+    END IF;
+    RETURN NEW;
+END;
+$$
+LANGUAGE PLPGSQL;
+
+DROP TRIGGER IF EXISTS tri_proteger_det_comprobantes_tescxp ON tab_det_comprobantes_tescxp;
+CREATE TRIGGER tri_proteger_det_comprobantes_tescxp BEFORE INSERT OR UPDATE OR DELETE ON tab_det_comprobantes_tescxp
+FOR EACH ROW EXECUTE FUNCTION fun_trg_proteger_det_comprobantes_tescxp();
+
+-- 12.3 Cuadre al final de la transacción (diferido: primero el encabezado, después las líneas)
+CREATE OR REPLACE FUNCTION fun_trg_cuadre_comprobantes_tescxp() RETURNS TRIGGER AS
+$$
+DECLARE
+    wwtotal_debe    tab_enc_comprobantes_tescxp.total_debe%TYPE;
+    wwtotal_haber   tab_enc_comprobantes_tescxp.total_haber%TYPE;
+    wwsum_debito    tab_det_comprobantes_tescxp.valor_debito%TYPE;
+    wwsum_credito   tab_det_comprobantes_tescxp.valor_credito%TYPE;
+    wwlineas        INTEGER;
+BEGIN
+    SELECT a.total_debe, a.total_haber INTO wwtotal_debe, wwtotal_haber
+    FROM tab_enc_comprobantes_tescxp AS a
+    WHERE a.num_comprobante = NEW.num_comprobante AND a.id_tipcomprobante = NEW.id_tipcomprobante;
+
+    SELECT COUNT(b.num_linea), COALESCE(SUM(b.valor_debito), 0), COALESCE(SUM(b.valor_credito), 0)
+      INTO wwlineas, wwsum_debito, wwsum_credito
+    FROM tab_det_comprobantes_tescxp AS b
+    WHERE b.num_comprobante = NEW.num_comprobante AND b.id_tipcomprobante = NEW.id_tipcomprobante;
+
+    IF wwlineas < 2 THEN
+        RAISE EXCEPTION 'El comprobante % (tipo %) de Tesorería necesita al menos 2 líneas (débito y crédito)',
+                        NEW.num_comprobante, NEW.id_tipcomprobante;
+    END IF;
+    IF wwsum_debito <> wwtotal_debe OR wwsum_credito <> wwtotal_haber THEN
+        RAISE EXCEPTION 'Las líneas del comprobante % (tipo %) no suman sus totales (débitos %, créditos %; encabezado %)',
+                        NEW.num_comprobante, NEW.id_tipcomprobante, wwsum_debito, wwsum_credito, wwtotal_debe;
+    END IF;
+    RETURN NULL;
+END;
+$$
+LANGUAGE PLPGSQL;
+
+DROP TRIGGER IF EXISTS tri_cuadre_comprobantes_tescxp ON tab_enc_comprobantes_tescxp;
+CREATE CONSTRAINT TRIGGER tri_cuadre_comprobantes_tescxp AFTER INSERT ON tab_enc_comprobantes_tescxp
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION fun_trg_cuadre_comprobantes_tescxp();
+
+-- 12.4 Cola de pagos: no se borra; el lote se asigna una sola vez
+CREATE OR REPLACE FUNCTION fun_trg_proteger_pagos_contab_tescxp() RETURNS TRIGGER AS
+$$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'Los pagos ya contabilizados por Tesorería no se borran (pago % %)', OLD.tip_pago, OLD.id_pago;
+    END IF;
+    IF NEW.tip_pago         IS DISTINCT FROM OLD.tip_pago         OR
+       NEW.id_pago          IS DISTINCT FROM OLD.id_pago          OR
+       NEW.id_archivo_plano IS DISTINCT FROM OLD.id_archivo_plano OR
+       NEW.fec_registro     IS DISTINCT FROM OLD.fec_registro     OR
+       (OLD.num_lote IS NOT NULL AND NEW.num_lote IS DISTINCT FROM OLD.num_lote) THEN
+        RAISE EXCEPTION 'El pago % % ya tiene su lote contable y no se cambia', OLD.tip_pago, OLD.id_pago;
+    END IF;
+    RETURN NEW;
+END;
+$$
+LANGUAGE PLPGSQL;
+
+DROP TRIGGER IF EXISTS tri_proteger_pagos_contab_tescxp ON tab_pagos_contab_tescxp;
+CREATE TRIGGER tri_proteger_pagos_contab_tescxp BEFORE UPDATE OR DELETE ON tab_pagos_contab_tescxp
+FOR EACH ROW EXECUTE FUNCTION fun_trg_proteger_pagos_contab_tescxp();
+
+-- 12.5 El pago quedó APROBADO → se anota en la cola.
+--      Argumentos: tipo de pago (CXP, NOM, INV) y nombre de la columna del id.
+--      Si ese tipo de pago está apagado en Parámetros, no se anota.
+CREATE OR REPLACE FUNCTION fun_trg_encolar_pago_tescxp() RETURNS TRIGGER AS
+$$
+DECLARE
+    wwtip       tab_pagos_contab_tescxp.tip_pago%TYPE := TG_ARGV[0];
+    wwid_pago   tab_pagos_contab_tescxp.id_pago%TYPE  := (to_jsonb(NEW) ->> TG_ARGV[1])::NUMERIC;
+BEGIN
+    IF NOT COALESCE((SELECT a.ind_genera FROM tab_tipos_pago_contab_tescxp AS a WHERE a.tip_pago = wwtip), FALSE) THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO tab_pagos_contab_tescxp (tip_pago, id_pago, id_archivo_plano)
+    VALUES (wwtip, wwid_pago, NEW.id_archivo_plano)
+    ON CONFLICT (tip_pago, id_pago) DO NOTHING;
+    RETURN NULL;
+END;
+$$
+LANGUAGE PLPGSQL;
+
+DROP TRIGGER IF EXISTS tri_encolar_pago_cxp_ins ON tab_pagos_cxp;
+CREATE TRIGGER tri_encolar_pago_cxp_ins AFTER INSERT ON tab_pagos_cxp
+FOR EACH ROW WHEN (NEW.estado_pago = 2)
+EXECUTE FUNCTION fun_trg_encolar_pago_tescxp('CXP', 'id_pago');
+
+DROP TRIGGER IF EXISTS tri_encolar_pago_cxp_upd ON tab_pagos_cxp;
+CREATE TRIGGER tri_encolar_pago_cxp_upd AFTER UPDATE OF estado_pago ON tab_pagos_cxp
+FOR EACH ROW WHEN (NEW.estado_pago = 2 AND OLD.estado_pago IS DISTINCT FROM 2)
+EXECUTE FUNCTION fun_trg_encolar_pago_tescxp('CXP', 'id_pago');
+
+DROP TRIGGER IF EXISTS tri_encolar_pago_nomina_ins ON tab_pagos_nomina;
+CREATE TRIGGER tri_encolar_pago_nomina_ins AFTER INSERT ON tab_pagos_nomina
+FOR EACH ROW WHEN (NEW.estado_pago = 2)
+EXECUTE FUNCTION fun_trg_encolar_pago_tescxp('NOM', 'id_pago_nomina');
+
+DROP TRIGGER IF EXISTS tri_encolar_pago_nomina_upd ON tab_pagos_nomina;
+CREATE TRIGGER tri_encolar_pago_nomina_upd AFTER UPDATE OF estado_pago ON tab_pagos_nomina
+FOR EACH ROW WHEN (NEW.estado_pago = 2 AND OLD.estado_pago IS DISTINCT FROM 2)
+EXECUTE FUNCTION fun_trg_encolar_pago_tescxp('NOM', 'id_pago_nomina');
+
+DROP TRIGGER IF EXISTS tri_encolar_pago_inversion_ins ON tab_pagos_inversion;
+CREATE TRIGGER tri_encolar_pago_inversion_ins AFTER INSERT ON tab_pagos_inversion
+FOR EACH ROW WHEN (NEW.estado_pago = 2)
+EXECUTE FUNCTION fun_trg_encolar_pago_tescxp('INV', 'id_pago_inversion');
+
+DROP TRIGGER IF EXISTS tri_encolar_pago_inversion_upd ON tab_pagos_inversion;
+CREATE TRIGGER tri_encolar_pago_inversion_upd AFTER UPDATE OF estado_pago ON tab_pagos_inversion
+FOR EACH ROW WHEN (NEW.estado_pago = 2 AND OLD.estado_pago IS DISTINCT FROM 2)
+EXECUTE FUNCTION fun_trg_encolar_pago_tescxp('INV', 'id_pago_inversion');
+
+-- 12.6 Al final de la transacción: lote y comprobante (diferido). Se dispara una vez
+--      por pago anotado; el primero hace el trabajo de todo el archivo.
+CREATE OR REPLACE FUNCTION fun_trg_lote_pagos_tescxp() RETURNS TRIGGER AS
+$$
+BEGIN
+    PERFORM fun_procesar_cola_contab_tescxp(NEW.id_archivo_plano);
+    RETURN NULL;
+END;
+$$
+LANGUAGE PLPGSQL;
+
+DROP TRIGGER IF EXISTS tri_lote_pagos_tescxp ON tab_pagos_contab_tescxp;
+CREATE CONSTRAINT TRIGGER tri_lote_pagos_tescxp AFTER INSERT ON tab_pagos_contab_tescxp
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION fun_trg_lote_pagos_tescxp();

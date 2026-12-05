@@ -389,3 +389,154 @@ function initPmtrosModule() {
         }
     });
 }
+
+// ============================================================
+// 5. (04-dic) PESTAÑAS General / Cuentas PUC
+// ============================================================
+function mostrarPestanaPmt(nombre, enfocar = false) {
+    document.querySelectorAll('#mod-pmtros-tescxp [data-pmt-tab]').forEach(tab => {
+        const activa = tab.dataset.pmtTab === nombre;
+        tab.classList.toggle('activa', activa);
+        tab.setAttribute('aria-selected', activa ? 'true' : 'false');
+        tab.tabIndex = activa ? 0 : -1;
+        const panel = document.getElementById(tab.getAttribute('aria-controls'));
+        if (panel) panel.hidden = !activa;
+        if (activa && enfocar) tab.focus();
+    });
+}
+
+function initPestanasPmt() {
+    const tabs = [...document.querySelectorAll('#mod-pmtros-tescxp [data-pmt-tab]')];
+    tabs.forEach((tab, i) => {
+        tab.addEventListener('click', () => mostrarPestanaPmt(tab.dataset.pmtTab));
+        // Teclado: flechas izquierda/derecha entre pestañas
+        tab.addEventListener('keydown', e => {
+            if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+            e.preventDefault();
+            const sig = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+            mostrarPestanaPmt(sig.dataset.pmtTab, true);
+        });
+    });
+    // Llegar con #cuentas en la dirección abre la pestaña (lo usa el aviso de la pantalla de comprobantes)
+    if (window.location.hash === '#cuentas') mostrarPestanaPmt('cuentas');
+}
+
+// ============================================================
+// 6. (04-dic) CUENTAS PUC DE LOS COMPROBANTES DE PAGO
+// Cada <select> y cada casilla guarda en data-inicial lo que está en la base.
+// ============================================================
+const ctaSelects   = () => [...document.querySelectorAll('#pmt-form-cuentas select[data-pmt-cuenta]')];
+const bancoSelects = () => [...document.querySelectorAll('#pmt-form-cuentas select[data-pmt-banco]')];
+const tipoChecks   = () => [...document.querySelectorAll('#pmt-form-cuentas input[data-pmt-tipo]')];
+const errorDe = el => el.matches('[data-pmt-cuenta]') ? 'err-tcx-cta-' + el.id.replace('pmt-cta-', '')
+                     : el.matches('[data-pmt-banco]')  ? 'err-tcx-banco-' + el.id.replace('pmt-banco-', '')
+                     : 'err-tcx-tipos';
+
+function limpiarErrorCta(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    clearTimeout(el._hideTimer);
+    el.classList.remove('visible');
+    el.textContent = '';
+}
+
+function hayCambiosCuentas() {
+    return [...ctaSelects(), ...bancoSelects()].some(sel => sel.value !== (sel.dataset.inicial || ''))
+        || tipoChecks().some(chk => (chk.checked ? '1' : '0') !== chk.dataset.inicial);
+}
+
+function marcarCambiadoCuentas() {
+    const cambio = hayCambiosCuentas();
+    document.getElementById('pmt-cta-chg-ind')?.classList.toggle('visible', cambio);
+    const btn = document.getElementById('pmt-cta-btn-save');
+    if (btn) btn.disabled = !cambio;
+}
+
+function descartarCuentas() {
+    [...ctaSelects(), ...bancoSelects()].forEach(sel => { sel.value = sel.dataset.inicial || ''; limpiarErrorCta(errorDe(sel)); });
+    tipoChecks().forEach(chk => { chk.checked = chk.dataset.inicial === '1'; });
+    limpiarErrorCta('err-tcx-tipos');
+    marcarCambiadoCuentas();
+}
+
+// Tarjeta resumen y número de la pestaña: cuántas cuentas faltan
+function actualizarResumenCuentas(cuentas) {
+    const total = Object.keys(cuentas).length;
+    const configuradas = Object.values(cuentas).filter(v => v !== null && v !== '').length;
+    const faltan = total - configuradas;
+    const txt   = document.getElementById('stat-cuentas');
+    const wrap  = document.getElementById('stat-cuentas-wrap');
+    const ico   = document.getElementById('stat-cuentas-ico');
+    const aviso = document.getElementById('pmt-tab-aviso');
+    if (txt)  txt.textContent = `${configuradas} de ${total} configuradas`;
+    if (wrap) { wrap.classList.toggle('ok', faltan === 0); wrap.classList.toggle('pend', faltan > 0); }
+    if (ico)  { ico.classList.toggle('fa-check-circle', faltan === 0); ico.classList.toggle('fa-exclamation-triangle', faltan > 0); }
+    if (aviso) { aviso.textContent = faltan; aviso.hidden = faltan === 0; }
+}
+
+// Quita la opción «ya no se puede usar» cuando lo guardado ya es otra cuenta
+function quitarOpcionVieja(sel, guardada) {
+    [...sel.options].forEach(op => {
+        if (op.value === '' || op.value === guardada) return;
+        if (/ya no se puede usar\)$/.test(op.text.trim())) op.remove();
+    });
+}
+
+async function guardarCuentas() {
+    [...ctaSelects(), ...bancoSelects()].forEach(sel => limpiarErrorCta(errorDe(sel)));
+    limpiarErrorCta('err-tcx-tipos');
+
+    const btn = document.getElementById('pmt-cta-btn-save');
+    const htmlOriginal = btn?.innerHTML;
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Guardando...'; }
+
+    try {
+        const res  = await fetch(window.location.href, { method: 'POST', body: new FormData(document.getElementById('pmt-form-cuentas')) });
+        const text = await res.text();
+        let result;
+        try { result = JSON.parse(text); }
+        catch { result = { success: false, message: 'Respuesta inválida del servidor' }; }
+
+        if (result.success) {
+            showToast(result.message, 'success');
+            ctaSelects().forEach(sel => {
+                const guardada = result.cuentas?.[sel.id.replace('pmt-cta-', '')] ?? '';
+                sel.dataset.inicial = guardada || '';
+                quitarOpcionVieja(sel, guardada);
+            });
+            bancoSelects().forEach(sel => {
+                const guardada = result.bancos?.[sel.id.replace('pmt-banco-', '')] ?? '';
+                sel.dataset.inicial = guardada || '';
+                quitarOpcionVieja(sel, guardada);
+            });
+            tipoChecks().forEach(chk => {
+                const tip = (chk.name.match(/\[(\w+)\]/) || [])[1];
+                if (tip && result.tipos?.[tip] !== undefined) chk.dataset.inicial = result.tipos[tip];
+            });
+            actualizarResumenCuentas(result.cuentas || {});
+        } else if (result.errors && Object.keys(result.errors).length) {
+            Object.entries(result.errors).forEach(([id, msg]) => showFieldError(id, msg, 9000));
+        } else {
+            showToast(result.message || 'No se pudieron guardar las cuentas.', 'error');
+        }
+    } catch (err) {
+        console.error(err);
+        showToast('Error de conexión', 'error');
+    } finally {
+        if (btn) btn.innerHTML = htmlOriginal;
+        marcarCambiadoCuentas();
+    }
+}
+
+function initCuentasPmt() {
+    if (!document.getElementById('pmt-form-cuentas')) return;
+    initPestanasPmt();
+    [...ctaSelects(), ...bancoSelects(), ...tipoChecks()].forEach(el => {
+        el.addEventListener('change', () => { limpiarErrorCta(errorDe(el)); marcarCambiadoCuentas(); });
+    });
+    document.getElementById('pmt-cta-btn-save')?.addEventListener('click', guardarCuentas);
+    document.getElementById('pmt-cta-btn-reset')?.addEventListener('click', descartarCuentas);
+    marcarCambiadoCuentas();
+}
+
+document.addEventListener('DOMContentLoaded', initCuentasPmt);
