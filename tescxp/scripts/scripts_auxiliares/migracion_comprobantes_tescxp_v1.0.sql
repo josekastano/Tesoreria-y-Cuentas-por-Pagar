@@ -116,11 +116,8 @@ $$;
 --                                   empresa (opcional; sin fila usa BANCO). Así la
 --                                   conciliación bancaria de Contabilidad, que es
 --                                   por cuenta del PUC, cuadra cuenta por cuenta.
---   tab_tipos_pago_contab_tescxp    qué pagos contabiliza Tesorería y con qué tipo
---                                   de comprobante: proveedores (3 Comprobante de
---                                   egreso), nómina (26 Pago de nómina) e inversores
---                                   (3). Cada uno se puede apagar si otro módulo
---                                   ya registra ese pago.
+--   Tesorería contabiliza siempre los tres pagos: proveedores (tipo 3), nómina
+--   (tipo 26) e inversores (tipo 3). Ya no hay interruptor por tipo de pago.
 --
 -- * Sin DROP TABLE: CREATE ... IF NOT EXISTS / ON CONFLICT. Se puede correr varias veces.
 -- * Requiere Contabilidad (tab_puc, tab_tip_comprobantes), el script general
@@ -209,38 +206,11 @@ CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON ta
 FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
 
 -- -----------------------------------------------------------------------------
--- 3. QUÉ PAGOS CONTABILIZA TESORERÍA Y CON QUÉ TIPO
---    El tipo es fijo (lo valida la regla): Contabilidad lo debe tener en
---    fun_uso_tipo_comprobante para no dejarlo borrar ni desactivar.
+-- 3. Se quitó el interruptor por tipo de pago: si una versión anterior creó la
+--    tabla y su función, se borran (Tesorería contabiliza siempre los tres pagos).
 -- -----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS tab_tipos_pago_contab_tescxp
-(
-    tip_pago            CHAR(3)         NOT NULL,                                                       -- CXP proveedores · NOM nómina · INV inversores
-    nom_tipo            VARCHAR(40)     NOT NULL CHECK(LENGTH(TRIM(nom_tipo)) >= 3),                    -- Nombre en pantalla
-    val_orden           DECIMAL(1,0)    NOT NULL,                                                       -- Orden en pantalla
-    id_tipcomprobante   SMALLINT        NOT NULL,                                                       -- Tipo de comprobante de Contabilidad
-    ind_genera          BOOLEAN         NOT NULL DEFAULT TRUE,                                          -- TRUE: Tesorería genera el comprobante al aprobarse el pago
-    PRIMARY KEY(tip_pago),
-    CONSTRAINT chk_tip_pago_contab_tescxp CHECK(tip_pago IN ('CXP', 'NOM', 'INV')),
-    CONSTRAINT chk_tipo_comp_pago_tescxp  CHECK((tip_pago = 'NOM' AND id_tipcomprobante = 26) OR
-                                                (tip_pago IN ('CXP', 'INV') AND id_tipcomprobante = 3))
-    -- Sin llave foránea a tab_tip_comprobantes (igual que en tescxp_db.sql): la llave está
-    -- en tab_enc_comprobantes_tescxp.
-);
--- Bases donde ya se instaló la versión con llave foránea: se quita
-ALTER TABLE tab_tipos_pago_contab_tescxp DROP CONSTRAINT IF EXISTS fk_tipo_comp_pago_tescxp;
-
-CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_tipos_pago_contab_tescxp
-FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
-
--- Si la fila ya existe se respeta si está encendida o apagada
-INSERT INTO tab_tipos_pago_contab_tescxp (tip_pago, nom_tipo, val_orden, id_tipcomprobante, ind_genera)
-VALUES ('CXP', 'Pagos a proveedores', 1, 3,  TRUE),
-       ('NOM', 'Pagos de nómina',     2, 26, TRUE),
-       ('INV', 'Pagos a inversores',  3, 3,  TRUE)
-ON CONFLICT (tip_pago) DO UPDATE
-   SET nom_tipo  = EXCLUDED.nom_tipo,
-       val_orden = EXCLUDED.val_orden;
+DROP FUNCTION IF EXISTS fun_update_tipo_pago_contab_tescxp(CHAR, BOOLEAN);
+DROP TABLE IF EXISTS tab_tipos_pago_contab_tescxp;
 
 -- Verificación
 SELECT a.val_orden, a.nom_concepto, COALESCE(a.id_cod_puc, '(sin configurar)') AS cuenta
@@ -268,7 +238,6 @@ ORDER BY a.val_orden;
 --       Cuenta del PUC de una cuenta bancaria de la empresa (vacía = usar BANCO).
 --   fun_cuenta_banco_tescxp(empresa, cta)                    → código de la cuenta
 --       La de esa cuenta bancaria o, si no tiene, la general BANCO.
---   fun_update_tipo_pago_contab_tescxp(tipo, genera)         → TRUE
 --       Enciende o apaga la generación de comprobantes de un tipo de pago.
 --
 -- Una cuenta sirve si: existe en el PUC, está activa y sin borrar, no tiene
@@ -581,38 +550,6 @@ END;
 $$
 LANGUAGE PLPGSQL STABLE;
 
--- -----------------------------------------------------------------------------
--- 7. fun_update_tipo_pago_contab_tescxp
---    Enciende o apaga la generación de comprobantes de un tipo de pago. Apagar
---    no borra nada: los pagos que se aprueben desde ese momento no generan
---    comprobante (lo registra otro módulo).
--- -----------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION fun_update_tipo_pago_contab_tescxp(
-    wtip_pago       tab_tipos_pago_contab_tescxp.tip_pago%TYPE,
-    wind_genera     tab_tipos_pago_contab_tescxp.ind_genera%TYPE
-) RETURNS BOOLEAN AS
-$$
-BEGIN
-    IF wtip_pago IS NULL OR wind_genera IS NULL THEN
-        RAISE EXCEPTION 'Faltan el tipo de pago o si genera comprobante';
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS a WHERE a.tip_pago = wtip_pago) THEN
-        RAISE EXCEPTION 'El tipo de pago % no existe', wtip_pago;
-    END IF;
-
-    UPDATE tab_tipos_pago_contab_tescxp
-       SET ind_genera = wind_genera
-     WHERE tip_pago = wtip_pago
-       AND ind_genera IS DISTINCT FROM wind_genera;
-
-    RETURN TRUE;
-
-EXCEPTION
-    WHEN OTHERS THEN
-        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
-END;
-$$
-LANGUAGE PLPGSQL;
 
 -- #####################################################################
 -- 4. TABLAS DE COMPROBANTES Y COLA DE PAGOS (paso 2)
@@ -1574,7 +1511,7 @@ LANGUAGE PLPGSQL;
 -- -----------------------------------------------------------------------------
 -- 3. TRIGGER POR FILA: el pago quedó APROBADO → se anota en la cola
 --    Argumentos: tipo de pago (CXP, NOM, INV) y nombre de la columna del id.
---    Si ese tipo de pago está apagado en Parámetros, no se anota.
+--    Tesorería contabiliza siempre los tres pagos.
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fun_trg_encolar_pago_tescxp() RETURNS TRIGGER AS
 $$
@@ -1582,10 +1519,6 @@ DECLARE
     wwtip       tab_pagos_contab_tescxp.tip_pago%TYPE := TG_ARGV[0];
     wwid_pago   tab_pagos_contab_tescxp.id_pago%TYPE  := (to_jsonb(NEW) ->> TG_ARGV[1])::NUMERIC;
 BEGIN
-    IF NOT COALESCE((SELECT a.ind_genera FROM tab_tipos_pago_contab_tescxp AS a WHERE a.tip_pago = wwtip), FALSE) THEN
-        RETURN NULL;
-    END IF;
-
     INSERT INTO tab_pagos_contab_tescxp (tip_pago, id_pago, id_archivo_plano)
     VALUES (wwtip, wwid_pago, NEW.id_archivo_plano)
     ON CONFLICT (tip_pago, id_pago) DO NOTHING;
@@ -1667,15 +1600,12 @@ BEGIN
     INSERT INTO tab_pagos_contab_tescxp (tip_pago, id_pago, id_archivo_plano)
     SELECT 'CXP', p.id_pago, p.id_archivo_plano FROM tab_pagos_cxp AS p
      WHERE p.estado_pago = 2 AND p.fec_pago >= wfec_desde
-       AND EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS t WHERE t.tip_pago = 'CXP' AND t.ind_genera)
     UNION ALL
     SELECT 'NOM', p.id_pago_nomina, p.id_archivo_plano FROM tab_pagos_nomina AS p
      WHERE p.estado_pago = 2 AND p.fec_pago >= wfec_desde
-       AND EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS t WHERE t.tip_pago = 'NOM' AND t.ind_genera)
     UNION ALL
     SELECT 'INV', p.id_pago_inversion, p.id_archivo_plano FROM tab_pagos_inversion AS p
      WHERE p.estado_pago = 2 AND p.fec_pago >= wfec_desde
-       AND EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS t WHERE t.tip_pago = 'INV' AND t.ind_genera)
     ON CONFLICT (tip_pago, id_pago) DO NOTHING;
 
     FOR wwarchivo IN
@@ -2085,7 +2015,7 @@ SELECT m.id_menu, m.nom_menu, m.nom_programa,
 -- 9. RESUMEN
 -- #####################################################################
 SELECT 'Tablas'    AS que, COUNT(*)::TEXT AS cuantas
-  FROM pg_class c WHERE c.relname IN ('tab_cuentas_contab_tescxp', 'tab_ctas_empresa_contab_tescxp', 'tab_tipos_pago_contab_tescxp',
+  FROM pg_class c WHERE c.relname IN ('tab_cuentas_contab_tescxp', 'tab_ctas_empresa_contab_tescxp',
                                       'tab_pagos_contab_tescxp', 'tab_enc_comprobantes_tescxp', 'tab_det_comprobantes_tescxp')
 UNION ALL
 SELECT 'Funciones', COUNT(*)::TEXT FROM pg_proc p WHERE p.proname LIKE 'fun\_%tescxp' AND (p.proname LIKE '%contab%' OR p.proname LIKE '%comprobante%' OR p.proname LIKE '%pago%tescxp')
@@ -2094,8 +2024,6 @@ SELECT 'Triggers',  COUNT(*)::TEXT FROM pg_trigger t WHERE t.tgname LIKE 'tri\_%
 UNION ALL
 SELECT 'Menú',      COALESCE((SELECT m.id_menu FROM tab_menus m WHERE m.nom_programa LIKE '%tescxp/comprobantes_tescxp.php' LIMIT 1), 'NO CREADO')
 UNION ALL
-SELECT 'Cuentas configuradas', (SELECT COUNT(*) FILTER (WHERE a.id_cod_puc IS NOT NULL) || ' de ' || COUNT(*) FROM tab_cuentas_contab_tescxp a)
-UNION ALL
-SELECT 'Pagos que se contabilizan', (SELECT STRING_AGG(a.nom_tipo || CASE WHEN a.ind_genera THEN ' (sí)' ELSE ' (no)' END, ', ' ORDER BY a.val_orden) FROM tab_tipos_pago_contab_tescxp a);
+SELECT 'Cuentas configuradas', (SELECT COUNT(*) FILTER (WHERE a.id_cod_puc IS NOT NULL) || ' de ' || COUNT(*) FROM tab_cuentas_contab_tescxp a);
 
 COMMIT;

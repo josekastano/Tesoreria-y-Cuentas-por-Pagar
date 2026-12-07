@@ -501,11 +501,12 @@ BEGIN
                                               AND p.estado_pago = 3)
                               THEN 3 ELSE 0 END,
            id_archivo_plano = NULL
-      FROM tab_det_cxp_nomina d
-     WHERE d.id_cxp_nomina = wid_cxp_nomina
-       AND n.ano_nomina    = d.ano_nomina
-       AND n.mes_nomina    = d.mes_nomina
-       AND n.val_periodo   = d.val_periodo
+      FROM tab_enc_cxp_nomina e
+      JOIN tab_det_cxp_nomina d ON d.id_cxp_nomina = e.id_cxp_nomina
+     WHERE e.id_cxp_nomina = wid_cxp_nomina
+       AND n.ano_nomina    = e.ano_nomina
+       AND n.mes_nomina    = e.mes_nomina
+       AND n.val_periodo   = e.val_periodo
        AND n.id_empleado   = d.id_empleado
        AND n.estado_pago   = 1;
 

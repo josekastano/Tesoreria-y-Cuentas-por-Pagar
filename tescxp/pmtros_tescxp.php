@@ -43,7 +43,6 @@ const DIAS_SEMANA = [
 // ayuda de cada concepto: [línea visible, texto del ⓘ].
 // ============================================================
 if (!defined('TCX_CONCEPTOS_CONTAB')) define('TCX_CONCEPTOS_CONTAB', ['BANCO', 'PROVEEDOR', 'NOMINA', 'INV_CAPITAL', 'INV_INTERES', 'INV_RETEFTE']);
-if (!defined('TCX_TIPOS_PAGO_CONTAB')) define('TCX_TIPOS_PAGO_CONTAB', ['CXP', 'NOM', 'INV']);
 $tcx_ayuda_contab = [
     'BANCO'       => ['De dónde sale el dinero si la cuenta bancaria no tiene una propia (abajo).',
                       'Bancos: grupo 1110 o 1120, naturaleza débito y sin tercero. En el comprobante se acredita por el total pagado.'],
@@ -87,23 +86,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     try {
         // ---------- (04-dic) GUARDAR CUENTAS PUC DE LOS COMPROBANTES ----------
-        // Tipos de pago que contabiliza Tesorería, cuenta por concepto y cuenta de
-        // cada cuenta bancaria. Todo o nada: si una cuenta no sirve, no se guarda
+        // Cuenta por concepto y cuenta de cada cuenta bancaria. Todo o nada: si una cuenta no sirve, no se guarda
         // nada y el error sale en ese campo.
         if (isset($_POST['btn_guardar_cuentas'])) {
             $errores = [];
 
-            // a) Tipos de pago: '1' encendido / '0' apagado (lista blanca)
-            $tipos = [];
-            $post_tipos = is_array($_POST['tipo_pago'] ?? null) ? $_POST['tipo_pago'] : [];
-            foreach (TCX_TIPOS_PAGO_CONTAB as $tip) {
-                if (!array_key_exists($tip, $post_tipos)) continue;
-                $v = (string)$post_tipos[$tip];
-                if ($v !== '0' && $v !== '1') { $errores['err-tcx-tipos'] = 'Valor no válido en los tipos de pago.'; continue; }
-                $tipos[$tip] = $v === '1' ? 'true' : 'false';
-            }
-
-            // b) Cuenta por concepto (vacía = queda como está)
+            // a) Cuenta por concepto (vacía = queda como está)
             $cuentas = [];
             foreach (TCX_CONCEPTOS_CONTAB as $concepto) {
                 $cuenta = trim((string)($_POST['cuenta_' . $concepto] ?? ''));
@@ -115,7 +103,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $cuentas[$concepto] = $cuenta;
             }
 
-            // c) Cuenta de cada cuenta bancaria ('' = usar la general). Solo las de la empresa.
+            // b) Cuenta de cada cuenta bancaria ('' = usar la general). Solo las de la empresa.
             $bancos = [];
             $list_ctas_empresa_contab_tescxp->execute();
             $ctas_validas = [];
@@ -141,12 +129,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $pdo->beginTransaction();
-            $campo = 'err-tcx-tipos';
+            $campo = '';
             try {
-                foreach ($tipos as $tip => $genera) {
-                    $campo = 'err-tcx-tipos';
-                    $upd_tipo_pago_contab_tescxp->execute([':tip_pago' => $tip, ':ind_genera' => $genera]);
-                }
                 foreach ($cuentas as $concepto => $cuenta) {
                     $campo = 'err-tcx-cta-' . $concepto;
                     $upd_cuentas_contab_tescxp->execute([':id_concepto' => $concepto, ':id_cod_puc' => $cuenta]);
@@ -158,7 +142,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->commit();
             } catch (PDOException $e) {
                 $pdo->rollBack();
-                $respuesta['errors'] = [$campo => erp_limpiar_error_pg($e)];
+                if ($campo === '') $respuesta['message'] = erp_limpiar_error_pg($e);
+                else               $respuesta['errors'] = [$campo => erp_limpiar_error_pg($e)];
                 echo json_encode($respuesta);
                 exit;
             }
@@ -173,11 +158,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $respuesta['bancos'] = [];
             foreach ($list_ctas_empresa_contab_tescxp->fetchAll(PDO::FETCH_ASSOC) as $fila) {
                 $respuesta['bancos'][(string)$fila['cta_empresa']] = $fila['id_cod_puc'] ?? '';
-            }
-            $list_tipos_pago_contab_tescxp->execute();
-            $respuesta['tipos'] = [];
-            foreach ($list_tipos_pago_contab_tescxp->fetchAll(PDO::FETCH_ASSOC) as $fila) {
-                $respuesta['tipos'][$fila['tip_pago']] = in_array($fila['ind_genera'], [true, 't', 'true', 1, '1'], true) ? '1' : '0';
             }
             $respuesta['success'] = true;
             $respuesta['message'] = 'Cuentas contables guardadas correctamente.';
@@ -296,7 +276,6 @@ foreach ($list_festivos->fetchAll(PDO::FETCH_ASSOC) as $fst) {
 $cuentasContab = [];
 $opcionesPuc   = [];
 $ctasBanco     = [];
-$tiposPago     = [];
 $cuentasListas = true;
 try {
     $list_cuentas_contab_tescxp->execute();
@@ -307,8 +286,6 @@ try {
     }
     $list_ctas_empresa_contab_tescxp->execute();
     $ctasBanco = $list_ctas_empresa_contab_tescxp->fetchAll(PDO::FETCH_ASSOC);
-    $list_tipos_pago_contab_tescxp->execute();
-    $tiposPago = $list_tipos_pago_contab_tescxp->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     error_log('[tescxp] Cuentas PUC no disponibles: ' . $e->getMessage());
     $cuentasListas = false;
@@ -550,27 +527,9 @@ ob_start();
                             </div>
                         <?php else: ?>
 
-                        <!-- 1. Qué pagos contabiliza Tesorería -->
-                        <div class="pmt-sec-title pmt-sec-primera">Pagos que generan comprobante</div>
-                        <p class="pmt-cta-intro">Cuando el banco aprueba un pago, Tesorería genera su comprobante. Apague un tipo solo si otro módulo ya registra ese pago en Contabilidad.</p>
-                        <div class="pmt-tipos" role="group" aria-label="Pagos que generan comprobante">
-                            <?php foreach ($tiposPago as $tp):
-                                $tip = $tp['tip_pago']; $on = $es_verdad($tp['ind_genera']); ?>
-                                <label class="pmt-tipo">
-                                    <input type="hidden" name="tipo_pago[<?= htmlspecialchars($tip) ?>]" value="0">
-                                    <input type="checkbox" name="tipo_pago[<?= htmlspecialchars($tip) ?>]" value="1" data-pmt-tipo
-                                           data-inicial="<?= $on ? '1' : '0' ?>" <?= $on ? 'checked' : '' ?>>
-                                    <span class="pmt-tipo-txt">
-                                        <b><?= htmlspecialchars($tp['nom_tipo']) ?></b>
-                                        <small>Tipo <?= (int)$tp['id_tipcomprobante'] ?> · <?= htmlspecialchars($tp['nom_tipcomprobante'] ?? 'falta en Contabilidad') ?></small>
-                                    </span>
-                                </label>
-                            <?php endforeach; ?>
-                        </div>
-                        <span class="field-error" id="err-tcx-tipos"></span>
-
-                        <!-- 2. Cuenta por concepto -->
-                        <div class="pmt-sec-title">Cuentas del comprobante</div>
+                        <!-- 1. Cuenta por concepto -->
+                        <div class="pmt-sec-title pmt-sec-primera">Cuentas del comprobante</div>
+                        <p class="pmt-cta-intro">Cuando el banco aprueba un pago a proveedores, de nómina o a inversores, Tesorería genera su comprobante con estas cuentas.</p>
                         <div class="pmt-cta-grid">
                             <?php foreach ($cuentasContab as $cta):
                                 $concepto = $cta['id_concepto'];
@@ -613,7 +572,7 @@ ob_start();
                             <?php endforeach; ?>
                         </div>
 
-                        <!-- 3. Cuenta de cada cuenta bancaria de la empresa (opcional) -->
+                        <!-- 2. Cuenta de cada cuenta bancaria de la empresa (opcional) -->
                         <div class="pmt-sec-title">Cuenta de cada cuenta bancaria <span class="pmt-sec-opc">opcional</span></div>
                         <p class="pmt-cta-intro">Si cada cuenta bancaria tiene su propia cuenta en el PUC, elíjala: así la conciliación bancaria de Contabilidad cuadra cuenta por cuenta. Sin elegir, se usa «Bancos (cuenta general)».</p>
                         <?php if (empty($ctasBanco)): ?>

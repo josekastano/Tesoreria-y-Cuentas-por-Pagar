@@ -46,9 +46,6 @@ CREATE INDEX IF NOT EXISTS idx_cxp_nomina_periodo ON tab_enc_cxp_nomina(ano_nomi
 CREATE TABLE IF NOT EXISTS tab_det_cxp_nomina
 (
     id_cxp_nomina       DECIMAL(10,0)   NOT NULL,
-    ano_nomina          DECIMAL(4,0)    NOT NULL,
-    mes_nomina          DECIMAL(2,0)    NOT NULL CHECK(mes_nomina BETWEEN 1 AND 12),
-    val_periodo         DECIMAL(1,0)    NOT NULL CHECK(val_periodo IN (1, 2)),
     id_empleado         VARCHAR(10)     NOT NULL,
     id_tipo             VARCHAR(5)      NOT NULL CHECK(id_tipo ~ '^[A-Z]{2,5}$'),
     nom_empleado        VARCHAR(100)    NOT NULL CHECK(LENGTH(nom_empleado) >= 3),
@@ -58,11 +55,42 @@ CREATE TABLE IF NOT EXISTS tab_det_cxp_nomina
     val_a_pagar         NUMERIC(10,0)   NOT NULL CHECK(val_a_pagar > 0),
 
     PRIMARY KEY (id_cxp_nomina, id_empleado),
-    FOREIGN KEY (id_cxp_nomina)                                     REFERENCES tab_enc_cxp_nomina(id_cxp_nomina),
-    FOREIGN KEY (ano_nomina, mes_nomina, val_periodo, id_empleado)  REFERENCES tab_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado),
-    FOREIGN KEY (id_banco)                                          REFERENCES tab_bancos(id_banco)
+    FOREIGN KEY (id_cxp_nomina)  REFERENCES tab_enc_cxp_nomina(id_cxp_nomina),
+    FOREIGN KEY (id_empleado)    REFERENCES tab_empleados(id_empleado),
+    FOREIGN KEY (id_banco)       REFERENCES tab_bancos(id_banco)
 );
-CREATE INDEX IF NOT EXISTS idx_detcxpnom_empleado ON tab_det_cxp_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado);
+CREATE INDEX IF NOT EXISTS idx_detcxpnom_empleado ON tab_det_cxp_nomina(id_empleado);
+
+-- (modelo 07-dic) Bases que ya corrieron la versión anterior de este script:
+-- el periodo (año, mes, quincena) ya NO se repite en el detalle; vive solo en
+-- el encabezado. Antes de quitarlo se verifica que ninguna línea tenga un
+-- periodo distinto al de su encabezado (si lo hay, se detiene sin cambiar nada).
+DO $$
+DECLARE wcant INTEGER;
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'tab_det_cxp_nomina' AND column_name = 'ano_nomina') THEN
+
+        SELECT COUNT(*) INTO wcant
+          FROM tab_det_cxp_nomina d
+          JOIN tab_enc_cxp_nomina e ON e.id_cxp_nomina = d.id_cxp_nomina
+         WHERE (d.ano_nomina, d.mes_nomina, d.val_periodo) IS DISTINCT FROM (e.ano_nomina, e.mes_nomina, e.val_periodo);
+
+        IF wcant > 0 THEN
+            RAISE EXCEPTION 'Migración detenida: % línea(s) de tab_det_cxp_nomina tienen un periodo distinto al de su encabezado. Corríjalas y vuelva a correr.', wcant;
+        END IF;
+
+        -- Al quitar las columnas desaparecen también su llave foránea a tab_nomina y su índice
+        ALTER TABLE tab_det_cxp_nomina DROP COLUMN ano_nomina, DROP COLUMN mes_nomina, DROP COLUMN val_periodo;
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'tab_det_cxp_nomina_id_empleado_fkey') THEN
+        ALTER TABLE tab_det_cxp_nomina
+            ADD CONSTRAINT tab_det_cxp_nomina_id_empleado_fkey FOREIGN KEY (id_empleado) REFERENCES tab_empleados(id_empleado);
+    END IF;
+END $$;
+DROP INDEX IF EXISTS idx_detcxpnom_empleado;
+CREATE INDEX idx_detcxpnom_empleado ON tab_det_cxp_nomina(id_empleado);
 
 CREATE TABLE IF NOT EXISTS tab_det_cronopagos_nomina
 (

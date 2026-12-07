@@ -13,7 +13,7 @@ BEGIN
                                 -- (04-dic) comprobantes contables
                                 'fun_update_cuentas_contab_tescxp',
                                 'fun_update_cta_empresa_contab_tescxp',
-                                'fun_update_tipo_pago_contab_tescxp',
+                                'fun_update_tipo_pago_contab_tescxp',   -- ya no existe: se quitó el interruptor por tipo de pago
                                 'fun_anular_comprobante_tescxp',   -- ya no existe: los comprobantes no se anulan
                                 'fun_sincronizar_comprobantes_tescxp',
                                 'fun_enviar_comprobantes_tescxp',
@@ -1099,7 +1099,6 @@ LANGUAGE PLPGSQL;
 --   Parámetros › Cuentas PUC:
 --     fun_update_cuentas_contab_tescxp       cuenta de un concepto
 --     fun_update_cta_empresa_contab_tescxp   cuenta de una cuenta bancaria ('' = usar la general)
---     fun_update_tipo_pago_contab_tescxp     enciende o apaga un tipo de pago
 --   Pantalla Comprobantes Contables:
 --     fun_sincronizar_comprobantes_tescxp    los que Contabilidad devolvió pasan a REVERTIDO
 --     fun_enviar_comprobantes_tescxp         envía los pendientes y rechazados (módulo 'tescxp')
@@ -1168,33 +1167,6 @@ BEGIN
        SET id_nivel   = EXCLUDED.id_nivel,
            id_cod_puc = EXCLUDED.id_cod_puc
      WHERE tab_ctas_empresa_contab_tescxp.id_cod_puc IS DISTINCT FROM EXCLUDED.id_cod_puc;
-
-    RETURN TRUE;
-
-EXCEPTION
-    WHEN OTHERS THEN
-        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
-END;
-$$
-LANGUAGE PLPGSQL;
-
-CREATE OR REPLACE FUNCTION fun_update_tipo_pago_contab_tescxp(
-    wtip_pago       tab_tipos_pago_contab_tescxp.tip_pago%TYPE,
-    wind_genera     tab_tipos_pago_contab_tescxp.ind_genera%TYPE
-) RETURNS BOOLEAN AS
-$$
-BEGIN
-    IF wtip_pago IS NULL OR wind_genera IS NULL THEN
-        RAISE EXCEPTION 'Faltan el tipo de pago o si genera comprobante';
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS a WHERE a.tip_pago = wtip_pago) THEN
-        RAISE EXCEPTION 'El tipo de pago % no existe', wtip_pago;
-    END IF;
-
-    UPDATE tab_tipos_pago_contab_tescxp
-       SET ind_genera = wind_genera
-     WHERE tip_pago = wtip_pago
-       AND ind_genera IS DISTINCT FROM wind_genera;
 
     RETURN TRUE;
 

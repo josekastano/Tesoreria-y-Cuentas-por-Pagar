@@ -423,14 +423,12 @@ function initPestanasPmt() {
 
 // ============================================================
 // 6. (04-dic) CUENTAS PUC DE LOS COMPROBANTES DE PAGO
-// Cada <select> y cada casilla guarda en data-inicial lo que está en la base.
+// Cada <select> guarda en data-inicial lo que está en la base.
 // ============================================================
 const ctaSelects   = () => [...document.querySelectorAll('#pmt-form-cuentas select[data-pmt-cuenta]')];
 const bancoSelects = () => [...document.querySelectorAll('#pmt-form-cuentas select[data-pmt-banco]')];
-const tipoChecks   = () => [...document.querySelectorAll('#pmt-form-cuentas input[data-pmt-tipo]')];
 const errorDe = el => el.matches('[data-pmt-cuenta]') ? 'err-tcx-cta-' + el.id.replace('pmt-cta-', '')
-                     : el.matches('[data-pmt-banco]')  ? 'err-tcx-banco-' + el.id.replace('pmt-banco-', '')
-                     : 'err-tcx-tipos';
+                     : 'err-tcx-banco-' + el.id.replace('pmt-banco-', '');
 
 function limpiarErrorCta(id) {
     const el = document.getElementById(id);
@@ -441,8 +439,7 @@ function limpiarErrorCta(id) {
 }
 
 function hayCambiosCuentas() {
-    return [...ctaSelects(), ...bancoSelects()].some(sel => sel.value !== (sel.dataset.inicial || ''))
-        || tipoChecks().some(chk => (chk.checked ? '1' : '0') !== chk.dataset.inicial);
+    return [...ctaSelects(), ...bancoSelects()].some(sel => sel.value !== (sel.dataset.inicial || ''));
 }
 
 function marcarCambiadoCuentas() {
@@ -454,8 +451,6 @@ function marcarCambiadoCuentas() {
 
 function descartarCuentas() {
     [...ctaSelects(), ...bancoSelects()].forEach(sel => { sel.value = sel.dataset.inicial || ''; limpiarErrorCta(errorDe(sel)); });
-    tipoChecks().forEach(chk => { chk.checked = chk.dataset.inicial === '1'; });
-    limpiarErrorCta('err-tcx-tipos');
     marcarCambiadoCuentas();
 }
 
@@ -484,7 +479,6 @@ function quitarOpcionVieja(sel, guardada) {
 
 async function guardarCuentas() {
     [...ctaSelects(), ...bancoSelects()].forEach(sel => limpiarErrorCta(errorDe(sel)));
-    limpiarErrorCta('err-tcx-tipos');
 
     const btn = document.getElementById('pmt-cta-btn-save');
     const htmlOriginal = btn?.innerHTML;
@@ -509,10 +503,6 @@ async function guardarCuentas() {
                 sel.dataset.inicial = guardada || '';
                 quitarOpcionVieja(sel, guardada);
             });
-            tipoChecks().forEach(chk => {
-                const tip = (chk.name.match(/\[(\w+)\]/) || [])[1];
-                if (tip && result.tipos?.[tip] !== undefined) chk.dataset.inicial = result.tipos[tip];
-            });
             actualizarResumenCuentas(result.cuentas || {});
         } else if (result.errors && Object.keys(result.errors).length) {
             Object.entries(result.errors).forEach(([id, msg]) => showFieldError(id, msg, 9000));
@@ -531,7 +521,7 @@ async function guardarCuentas() {
 function initCuentasPmt() {
     if (!document.getElementById('pmt-form-cuentas')) return;
     initPestanasPmt();
-    [...ctaSelects(), ...bancoSelects(), ...tipoChecks()].forEach(el => {
+    [...ctaSelects(), ...bancoSelects()].forEach(el => {
         el.addEventListener('change', () => { limpiarErrorCta(errorDe(el)); marcarCambiadoCuentas(); });
     });
     document.getElementById('pmt-cta-btn-save')?.addEventListener('click', guardarCuentas);

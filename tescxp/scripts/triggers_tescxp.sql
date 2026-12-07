@@ -31,6 +31,8 @@ BEGIN
                                 'fun_actualizar_saldo_factura',
                                 'fun_actualizar_saldo_proveedor',
                                 'fun_bloquear_nomina_enviada',
+                                'fun_enc_cxp_nomina_periodo',
+                                'fun_det_cxp_nomina_periodo',
                                 'fun_bitacora_solo_insert',
                                 'fun_usuario_inconsistencia',
                                 -- (04-dic) comprobantes contables
@@ -535,6 +537,70 @@ DROP TRIGGER IF EXISTS trg_bloquear_nomina_enviada ON tab_nomina;
 CREATE TRIGGER trg_bloquear_nomina_enviada BEFORE UPDATE OR DELETE ON tab_nomina
 FOR EACH ROW EXECUTE FUNCTION fun_bloquear_nomina_enviada();
 
+-- -------------------------------------------------------------------------
+-- 7.1 Periodo de la cuenta por pagar de nómina (07-dic)
+-- El periodo (año, mes, quincena) se guarda SOLO en tab_enc_cxp_nomina. Como
+-- el detalle ya no lo repite, no se puede declarar la llave foránea hacia
+-- tab_nomina (cuya llave es periodo + empleado): estos dos triggers la
+-- reemplazan.
+--   - Encabezado: el periodo debe existir en tab_nomina y no puede cambiar.
+--   - Detalle: el empleado debe tener liquidación en el periodo del encabezado.
+-- -------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fun_enc_cxp_nomina_periodo() RETURNS TRIGGER AS
+$BODY$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.ano_nomina  IS DISTINCT FROM OLD.ano_nomina
+        OR NEW.mes_nomina  IS DISTINCT FROM OLD.mes_nomina
+        OR NEW.val_periodo IS DISTINCT FROM OLD.val_periodo THEN
+            RAISE EXCEPTION 'El periodo de la nómina por pagar % no se puede cambiar.', OLD.nom_cxp_nomina;
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF NOT EXISTS (SELECT 1
+                     FROM tab_nomina
+                    WHERE ano_nomina  = NEW.ano_nomina
+                      AND mes_nomina  = NEW.mes_nomina
+                      AND val_periodo = NEW.val_periodo) THEN
+        RAISE EXCEPTION 'No existe nómina liquidada para el periodo %-% (quincena %).',
+            NEW.ano_nomina, NEW.mes_nomina, NEW.val_periodo;
+    END IF;
+    RETURN NEW;
+END;
+$BODY$
+LANGUAGE PLPGSQL;
+
+DROP TRIGGER IF EXISTS trg_enc_cxp_nomina_periodo ON tab_enc_cxp_nomina;
+CREATE TRIGGER trg_enc_cxp_nomina_periodo BEFORE INSERT OR UPDATE ON tab_enc_cxp_nomina
+FOR EACH ROW EXECUTE FUNCTION fun_enc_cxp_nomina_periodo();
+
+CREATE OR REPLACE FUNCTION fun_det_cxp_nomina_periodo() RETURNS TRIGGER AS
+$BODY$
+DECLARE wenc RECORD;
+BEGIN
+    SELECT ano_nomina, mes_nomina, val_periodo INTO wenc
+      FROM tab_enc_cxp_nomina
+     WHERE id_cxp_nomina = NEW.id_cxp_nomina;
+
+    IF NOT EXISTS (SELECT 1
+                     FROM tab_nomina
+                    WHERE ano_nomina  = wenc.ano_nomina
+                      AND mes_nomina  = wenc.mes_nomina
+                      AND val_periodo = wenc.val_periodo
+                      AND id_empleado = NEW.id_empleado) THEN
+        RAISE EXCEPTION 'El empleado % no tiene nómina liquidada en el periodo %-% (quincena %).',
+            NEW.id_empleado, wenc.ano_nomina, wenc.mes_nomina, wenc.val_periodo;
+    END IF;
+    RETURN NEW;
+END;
+$BODY$
+LANGUAGE PLPGSQL;
+
+DROP TRIGGER IF EXISTS trg_det_cxp_nomina_periodo ON tab_det_cxp_nomina;
+CREATE TRIGGER trg_det_cxp_nomina_periodo BEFORE INSERT OR UPDATE OF id_cxp_nomina, id_empleado ON tab_det_cxp_nomina
+FOR EACH ROW EXECUTE FUNCTION fun_det_cxp_nomina_periodo();
+
 
 -- =========================================================================
 -- SEGURIDAD DE PAGOS: bitácora de descargas e inconsistencias
@@ -739,17 +805,13 @@ FOR EACH ROW EXECUTE FUNCTION fun_trg_proteger_pagos_contab_tescxp();
 
 -- 12.5 El pago quedó APROBADO → se anota en la cola.
 --      Argumentos: tipo de pago (CXP, NOM, INV) y nombre de la columna del id.
---      Si ese tipo de pago está apagado en Parámetros, no se anota.
+--      Tesorería contabiliza siempre los tres pagos: proveedores, nómina e inversores.
 CREATE OR REPLACE FUNCTION fun_trg_encolar_pago_tescxp() RETURNS TRIGGER AS
 $$
 DECLARE
     wwtip       tab_pagos_contab_tescxp.tip_pago%TYPE := TG_ARGV[0];
     wwid_pago   tab_pagos_contab_tescxp.id_pago%TYPE  := (to_jsonb(NEW) ->> TG_ARGV[1])::NUMERIC;
 BEGIN
-    IF NOT COALESCE((SELECT a.ind_genera FROM tab_tipos_pago_contab_tescxp AS a WHERE a.tip_pago = wwtip), FALSE) THEN
-        RETURN NULL;
-    END IF;
-
     INSERT INTO tab_pagos_contab_tescxp (tip_pago, id_pago, id_archivo_plano)
     VALUES (wwtip, wwid_pago, NEW.id_archivo_plano)
     ON CONFLICT (tip_pago, id_pago) DO NOTHING;

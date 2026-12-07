@@ -45,6 +45,8 @@ Salda lo que Gestión Humana acreditó en 250505 al liquidar. La 250505 exige te
 
 Neto = capital + interés − retención (los valores salen de `tab_cuotas_inversion`). Si Financiación ya causó los intereses, en Parámetros se elige una cuenta 2335 en lugar de la 530520.
 
+Tesorería contabiliza siempre los tres pagos (no hay interruptor por tipo de pago).
+
 ## 2.1 Los comprobantes no se anulan
 
 Estados: PENDIENTE → ENVIADO o RECHAZADO; RECHAZADO → ENVIADO (reenvío); ENVIADO → REVERTIDO.
@@ -58,12 +60,11 @@ Revisadas contra `datos_iniciales_contabilidad.sql` (PUC de producción): **las 
 
 Todas se pueden cambiar sin tocar código en **Parámetros de Tesorería › Cuentas PUC**, que además permite:
 - elegir una cuenta del PUC por cada cuenta bancaria de la empresa (para que la conciliación bancaria cuadre cuenta por cuenta);
-- apagar un tipo de pago (proveedores, nómina o inversores) si otro módulo ya registra ese pago en Contabilidad.
 
 ## 4. Qué confirmar con los otros módulos
 
 1. **Contabilidad**: agregar Tesorería a `fun_uso_tipo_comprobante` (tipos **3** y **26**), para que no se puedan borrar ni desactivar.
-2. **Financiación**: según `fun_uso_tipo_comprobante`, Financiación usa los tipos 2 y 3. Confirme que Financiación **no** contabiliza ya el pago de las cuotas a inversores; si lo hace, apague «Pagos a inversores» en Parámetros para no duplicar el asiento. También confirme que la cuenta del capital (219505) es la misma que Financiación acredita al recibir el aporte.
+2. **Financiación**: no paga a los inversores (lo hace Tesorería), así que no hay riesgo de duplicar el asiento. Confirme que la cuenta del capital (219505) es la misma que Financiación acredita al recibir el aporte.
 3. **Gestión Humana**: que cada empleado esté en Terceros (si no, la respuesta del banco de la nómina no se aplica) y que la liquidación acredite 250505.
 
 ## 5. Instalación en una base NUEVA
@@ -72,7 +73,7 @@ Todo quedó integrado en los archivos del módulo (busque `(04-dic)`). Orden:
 
 1. Script base `script_bd_erpadso_ejecutable_v1.15.sql` y funciones generales del núcleo.
 2. Contabilidad completa: funciones y `datos_iniciales_contabilidad.sql` (trae el PUC y los tipos 3 y 26).
-3. `scripts/tescxp_db.sql` — incluye las tablas 23 a 28 de comprobantes. Si el PUC ya está cargado, deja las 6 cuentas configuradas; si no, quedan vacías y se eligen en Parámetros.
+3. `scripts/tescxp_db.sql` — incluye las tablas 23 a 27 de comprobantes. Si el PUC ya está cargado, deja las 6 cuentas configuradas; si no, quedan vacías y se eligen en Parámetros.
 4. `scripts/triggers_tescxp.sql` — sección 12: protecciones y el trigger del pago aprobado.
 5. `scripts/fun_inserts_tescxp.sql` — generador del comprobante, cuentas y apoyo.
 6. `scripts/fun_updates_tescxp.sql` — Parámetros › Cuentas PUC, enviar, revertir, sincronizar.
@@ -108,7 +109,7 @@ Modificados (busque `(04-dic)`):
 - Cuenta propia por cuenta bancaria (112005) en lugar de la general.
 - Envío a Contabilidad (aprobados con número oficial), reversión desde Tesorería (REV-), generar de nuevo y reenvío (`/R1`), devolución desde Contabilidad + sincronizar.
 - Borrar o editar comprobantes y líneas, y pasarlos a anulado (los triggers lo impiden).
-- Tipo de pago apagado y luego `fun_encolar_pagos_aprobados_tescxp`.
+- `fun_encolar_pagos_aprobados_tescxp` para pagos aprobados antes de instalar.
 - 200 empleados en un archivo → 2 lotes (190 + 10), enviados.
 - Instalación nueva con tescxp_db, triggers, inserts, updates y deletes, corrida dos veces; y la migración corrida dos veces sobre una base existente.
 - Pantallas renderizadas con PHP y sus acciones POST probadas contra la base de prueba.

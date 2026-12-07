@@ -2545,20 +2545,6 @@ try {
         "SELECT fun_update_cta_empresa_contab_tescxp(:id_empresa, :cta_empresa, :id_cod_puc)"
     );
 
-    // ---- Qué pagos contabiliza Tesorería (proveedores, nómina, inversores) ----
-    // Sin parámetros. Columnas: tip_pago, nom_tipo, id_tipcomprobante, nom_tipcomprobante, ind_genera
-    $list_tipos_pago_contab_tescxp = $pdo->prepare(
-        "SELECT a.tip_pago, a.nom_tipo, a.id_tipcomprobante, t.nom_tipcomprobante, a.ind_genera
-           FROM tab_tipos_pago_contab_tescxp AS a
-      LEFT JOIN tab_tip_comprobantes AS t ON t.id_tipcomprobante = a.id_tipcomprobante
-          ORDER BY a.val_orden"
-    );
-
-    // ---- Enciende o apaga un tipo de pago. Parámetros: :tip_pago, :ind_genera (texto 'true' / 'false') ----
-    $upd_tipo_pago_contab_tescxp = $pdo->prepare(
-        "SELECT fun_update_tipo_pago_contab_tescxp(:tip_pago, CAST(:ind_genera AS BOOLEAN))"
-    );
-
     // ---- PANTALLA COMPROBANTES CONTABLES: todos los comprobantes con sus líneas (JSON) ----
     // y si su fecha está fuera de los períodos que Contabilidad recibe (solo los que faltan por enviar).
     // Sin parámetros.

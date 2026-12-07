@@ -6412,7 +6412,8 @@ CREATE TABLE tab_enc_cxp_nomina
 (
     id_cxp_nomina           DECIMAL(10,0)   NOT NULL CHECK(id_cxp_nomina > 0 AND id_cxp_nomina <= 9999999999),        -- Identificador de la cuenta por pagar de nómina
     nom_cxp_nomina          VARCHAR(30)     NOT NULL CHECK(LENGTH(nom_cxp_nomina) >= 3),                                -- NOMINA_2026_11_P2 (y _R2, _R3... en los reenvíos)
-    ano_nomina              DECIMAL(4,0)    NOT NULL,                                                                   -- Periodo de nómina
+    ano_nomina              DECIMAL(4,0)    NOT NULL,                                                                   -- Periodo de nómina (único lugar donde se guarda;
+                                                                                                                        -- que exista en tab_nomina lo valida trg_enc_cxp_nomina_periodo)
     mes_nomina              DECIMAL(2,0)    NOT NULL CHECK(mes_nomina BETWEEN 1 AND 12),
     val_periodo             DECIMAL(1,0)    NOT NULL CHECK(val_periodo IN (1, 2)),                                      -- 1 = primera quincena, 2 = segunda
     num_envio               DECIMAL(2,0)    NOT NULL DEFAULT 1 CHECK(num_envio >= 1),                                   -- 1 = primer envío del periodo, 2, 3... = reenvíos
@@ -6442,10 +6443,7 @@ CREATE INDEX idx_cxp_nomina_periodo ON tab_enc_cxp_nomina(ano_nomina, mes_nomina
 -- puede volver a liquidar el periodo.
 CREATE TABLE tab_det_cxp_nomina
 (
-    id_cxp_nomina       DECIMAL(10,0)   NOT NULL,
-    ano_nomina          DECIMAL(4,0)    NOT NULL,
-    mes_nomina          DECIMAL(2,0)    NOT NULL CHECK(mes_nomina BETWEEN 1 AND 12),
-    val_periodo         DECIMAL(1,0)    NOT NULL CHECK(val_periodo IN (1, 2)),
+    id_cxp_nomina       DECIMAL(10,0)   NOT NULL,                                                       -- El periodo (año, mes, quincena) vive SOLO en el encabezado
     id_empleado         VARCHAR(10)     NOT NULL,
     id_tipo             VARCHAR(5)      NOT NULL CHECK(id_tipo ~ '^[A-Z]{2,5}$'),                       -- Tipo de documento del empleado
     nom_empleado        VARCHAR(100)    NOT NULL CHECK(LENGTH(nom_empleado) >= 3),                      -- Nombres + apellidos
@@ -6455,12 +6453,15 @@ CREATE TABLE tab_det_cxp_nomina
     val_a_pagar         NUMERIC(10,0)   NOT NULL CHECK(val_a_pagar > 0),                                -- val_neto de tab_nomina
 
     PRIMARY KEY (id_cxp_nomina, id_empleado),
-    FOREIGN KEY (id_cxp_nomina)                                     REFERENCES tab_enc_cxp_nomina(id_cxp_nomina),
-    FOREIGN KEY (ano_nomina, mes_nomina, val_periodo, id_empleado)  REFERENCES tab_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado),
-    FOREIGN KEY (id_banco)                                          REFERENCES tab_bancos(id_banco)
+    FOREIGN KEY (id_cxp_nomina)  REFERENCES tab_enc_cxp_nomina(id_cxp_nomina),
+    FOREIGN KEY (id_empleado)    REFERENCES tab_empleados(id_empleado),
+    FOREIGN KEY (id_banco)       REFERENCES tab_bancos(id_banco)
+    -- Que el empleado tenga liquidación en el periodo del encabezado (tab_nomina)
+    -- no se puede declarar como llave foránea sin repetir el periodo aquí:
+    -- lo valida trg_det_cxp_nomina_periodo (triggers_tescxp.sql).
 );
--- Consultas tipo: "¿en qué cuentas por pagar ha ido este empleado en esta quincena?"
-CREATE INDEX idx_detcxpnom_empleado ON tab_det_cxp_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado);
+-- Consultas tipo: "¿en qué cuentas por pagar ha ido este empleado?" (el periodo sale del encabezado)
+CREATE INDEX idx_detcxpnom_empleado ON tab_det_cxp_nomina(id_empleado);
 
 --------------------------------------------------------------------------------------------------------------------------------------
 -- TABLA 11.3: NÓMINAS PROGRAMADAS EN UN CRONOGRAMA DE PAGOS

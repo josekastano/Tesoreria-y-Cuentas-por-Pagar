@@ -1785,9 +1785,9 @@ BEGIN
                                     wnum_envio, wcantidad, wtotal, fun_usuario_erp());
 
 -- DETALLE: copia de los datos bancarios del empleado y el neto a pagar
-    INSERT INTO tab_det_cxp_nomina (id_cxp_nomina, ano_nomina, mes_nomina, val_periodo, id_empleado,
+    INSERT INTO tab_det_cxp_nomina (id_cxp_nomina, id_empleado,
                                     id_tipo, nom_empleado, id_banco, ind_tipocuenta, num_cuenta, val_a_pagar)
-    SELECT wid_cxp_nomina, n.ano_nomina, n.mes_nomina, n.val_periodo, n.id_empleado,
+    SELECT wid_cxp_nomina, n.id_empleado,
            e.id_tipo,
            LEFT(TRIM(e.nom_empleado || ' ' || e.ape_empleado), 100),
            e.id_banco,
@@ -1809,11 +1809,12 @@ BEGIN
        SET estado_pago      = 1,
            fec_pago         = NULL,
            id_archivo_plano = NULL
-      FROM tab_det_cxp_nomina d
-     WHERE d.id_cxp_nomina = wid_cxp_nomina
-       AND n.ano_nomina    = d.ano_nomina
-       AND n.mes_nomina    = d.mes_nomina
-       AND n.val_periodo   = d.val_periodo
+      FROM tab_enc_cxp_nomina e
+      JOIN tab_det_cxp_nomina d ON d.id_cxp_nomina = e.id_cxp_nomina
+     WHERE e.id_cxp_nomina = wid_cxp_nomina
+       AND n.ano_nomina    = e.ano_nomina
+       AND n.mes_nomina    = e.mes_nomina
+       AND n.val_periodo   = e.val_periodo
        AND n.id_empleado   = d.id_empleado;
 
     RETURN wid_cxp_nomina;
@@ -2081,12 +2082,13 @@ BEGIN
 
 -- LOS EMPLEADOS SIGUEN ENVIADOS A TESORERÍA (estado_pago = 1)
     IF EXISTS (SELECT 1
-                 FROM tab_det_cxp_nomina d
-                 JOIN tab_nomina         n ON n.ano_nomina  = d.ano_nomina
-                                          AND n.mes_nomina  = d.mes_nomina
-                                          AND n.val_periodo = d.val_periodo
+                 FROM tab_enc_cxp_nomina e
+                 JOIN tab_det_cxp_nomina d ON d.id_cxp_nomina = e.id_cxp_nomina
+                 JOIN tab_nomina         n ON n.ano_nomina  = e.ano_nomina
+                                          AND n.mes_nomina  = e.mes_nomina
+                                          AND n.val_periodo = e.val_periodo
                                           AND n.id_empleado = d.id_empleado
-                WHERE d.id_cxp_nomina = wid_cxp_nomina
+                WHERE e.id_cxp_nomina = wid_cxp_nomina
                   AND n.estado_pago  <> 1) THEN
         RAISE EXCEPTION 'La nómina % tiene empleados que ya no están pendientes de pago en Gestión Humana. Revise con Nómina antes de generar el archivo.',
             wcxp.nom_cxp_nomina;
@@ -2121,7 +2123,7 @@ BEGIN
     INSERT INTO tab_det_archivo_nomina (id_archivo_plano, ano_nomina, mes_nomina, val_periodo, id_empleado,
                                         id_tipo, nom_empleado, id_banco, ind_tipocuenta, num_cuenta,
                                         val_a_pagar, concepto, id_cronograma, id_cxp_nomina)
-    SELECT wid_archivo_plano, d.ano_nomina, d.mes_nomina, d.val_periodo, d.id_empleado,
+    SELECT wid_archivo_plano, wcxp.ano_nomina, wcxp.mes_nomina, wcxp.val_periodo, d.id_empleado,
            d.id_tipo, d.nom_empleado, d.id_banco, d.ind_tipocuenta, d.num_cuenta,
            d.val_a_pagar, wconcepto_final, wid_cronograma, wid_cxp_nomina
       FROM tab_det_cxp_nomina d
@@ -2134,11 +2136,12 @@ BEGIN
 -- Gestión Humana ve en qué archivo va cada empleado
     UPDATE tab_nomina n
        SET id_archivo_plano = wid_archivo_plano
-      FROM tab_det_cxp_nomina d
-     WHERE d.id_cxp_nomina = wid_cxp_nomina
-       AND n.ano_nomina    = d.ano_nomina
-       AND n.mes_nomina    = d.mes_nomina
-       AND n.val_periodo   = d.val_periodo
+      FROM tab_enc_cxp_nomina e
+      JOIN tab_det_cxp_nomina d ON d.id_cxp_nomina = e.id_cxp_nomina
+     WHERE e.id_cxp_nomina = wid_cxp_nomina
+       AND n.ano_nomina    = e.ano_nomina
+       AND n.mes_nomina    = e.mes_nomina
+       AND n.val_periodo   = e.val_periodo
        AND n.id_empleado   = d.id_empleado
        AND n.estado_pago   = 1;
 
@@ -3798,15 +3801,12 @@ BEGIN
     INSERT INTO tab_pagos_contab_tescxp (tip_pago, id_pago, id_archivo_plano)
     SELECT 'CXP', p.id_pago, p.id_archivo_plano FROM tab_pagos_cxp AS p
      WHERE p.estado_pago = 2 AND p.fec_pago >= wfec_desde
-       AND EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS t WHERE t.tip_pago = 'CXP' AND t.ind_genera)
     UNION ALL
     SELECT 'NOM', p.id_pago_nomina, p.id_archivo_plano FROM tab_pagos_nomina AS p
      WHERE p.estado_pago = 2 AND p.fec_pago >= wfec_desde
-       AND EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS t WHERE t.tip_pago = 'NOM' AND t.ind_genera)
     UNION ALL
     SELECT 'INV', p.id_pago_inversion, p.id_archivo_plano FROM tab_pagos_inversion AS p
      WHERE p.estado_pago = 2 AND p.fec_pago >= wfec_desde
-       AND EXISTS (SELECT 1 FROM tab_tipos_pago_contab_tescxp AS t WHERE t.tip_pago = 'INV' AND t.ind_genera)
     ON CONFLICT (tip_pago, id_pago) DO NOTHING;
 
     FOR wwarchivo IN

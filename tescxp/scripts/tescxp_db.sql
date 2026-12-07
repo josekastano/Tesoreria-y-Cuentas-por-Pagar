@@ -2,7 +2,6 @@
 DROP TABLE IF EXISTS tab_det_comprobantes_tescxp;
 DROP TABLE IF EXISTS tab_enc_comprobantes_tescxp;
 DROP TABLE IF EXISTS tab_pagos_contab_tescxp;
-DROP TABLE IF EXISTS tab_tipos_pago_contab_tescxp;
 DROP TABLE IF EXISTS tab_ctas_empresa_contab_tescxp;
 DROP TABLE IF EXISTS tab_cuentas_contab_tescxp;
 
@@ -18,17 +17,19 @@ DROP TABLE IF EXISTS tab_codigos_respuesta_banco;
 DROP TABLE IF EXISTS tab_det_archivo_inversion;
 DROP TABLE IF EXISTS tab_det_archivo_nomina;
 DROP TABLE IF EXISTS tab_det_archivo_plano;
-
 DROP TABLE IF EXISTS tab_enc_archivo_plano;
+
 
 DROP TABLE IF EXISTS tab_det_cronopagos_nomina;
 DROP TABLE IF EXISTS tab_det_cronopagos;
 DROP TABLE IF EXISTS tab_enc_cronopagos;
+
 DROP TABLE IF EXISTS tab_det_cxp_nomina;
 DROP TABLE IF EXISTS tab_enc_cxp_nomina;
 
 DROP TABLE IF EXISTS tab_cuotasxfactura;
 DROP TABLE IF EXISTS tab_cuentasxpagar;
+
 DROP TABLE IF EXISTS tab_bancoxprov;
 DROP TABLE IF EXISTS tab_ctas_empresa;
 DROP TABLE IF EXISTS tab_det_caja_menor;
@@ -213,7 +214,8 @@ CREATE TABLE tab_enc_cxp_nomina
 (
     id_cxp_nomina           DECIMAL(10,0)   NOT NULL CHECK(id_cxp_nomina > 0 AND id_cxp_nomina <= 9999999999),          -- Identificador de la cuenta por pagar de nómina
     nom_cxp_nomina          VARCHAR(30)     NOT NULL CHECK(LENGTH(nom_cxp_nomina) >= 3),                                -- NOMINA_2026_11_P2 (y _R2, _R3... en los reenvíos)
-    ano_nomina              DECIMAL(4,0)    NOT NULL,                                                                   -- Periodo de nómina
+    ano_nomina              DECIMAL(4,0)    NOT NULL,                                                                   -- Periodo de nómina (único lugar donde se guarda;
+                                                                                                                        -- que exista en tab_nomina lo valida trg_enc_cxp_nomina_periodo)
     mes_nomina              DECIMAL(2,0)    NOT NULL CHECK(mes_nomina BETWEEN 1 AND 12),
     val_periodo             DECIMAL(1,0)    NOT NULL CHECK(val_periodo IN (1, 2)),                                      -- 1 = primera quincena, 2 = segunda
     num_envio               DECIMAL(2,0)    NOT NULL DEFAULT 1 CHECK(num_envio >= 1),                                   -- 1 = primer envío del periodo, 2, 3... = reenvíos
@@ -243,10 +245,7 @@ CREATE INDEX idx_cxp_nomina_periodo ON tab_enc_cxp_nomina(ano_nomina, mes_nomina
 -- puede volver a liquidar el periodo.
 CREATE TABLE tab_det_cxp_nomina
 (
-    id_cxp_nomina       DECIMAL(10,0)   NOT NULL,
-    ano_nomina          DECIMAL(4,0)    NOT NULL,
-    mes_nomina          DECIMAL(2,0)    NOT NULL CHECK(mes_nomina BETWEEN 1 AND 12),
-    val_periodo         DECIMAL(1,0)    NOT NULL CHECK(val_periodo IN (1, 2)),
+    id_cxp_nomina       DECIMAL(10,0)   NOT NULL,                                                       -- El periodo (año, mes, quincena) vive SOLO en el encabezado
     id_empleado         VARCHAR(10)     NOT NULL,
     id_tipo             VARCHAR(5)      NOT NULL CHECK(id_tipo ~ '^[A-Z]{2,5}$'),                       -- Tipo de documento del empleado
     nom_empleado        VARCHAR(100)    NOT NULL CHECK(LENGTH(nom_empleado) >= 3),                      -- Nombres + apellidos
@@ -256,12 +255,15 @@ CREATE TABLE tab_det_cxp_nomina
     val_a_pagar         NUMERIC(10,0)   NOT NULL CHECK(val_a_pagar > 0),                                -- val_neto de tab_nomina
 
     PRIMARY KEY (id_cxp_nomina, id_empleado),
-    FOREIGN KEY (id_cxp_nomina)                                     REFERENCES tab_enc_cxp_nomina(id_cxp_nomina),
-    FOREIGN KEY (ano_nomina, mes_nomina, val_periodo, id_empleado)  REFERENCES tab_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado),
-    FOREIGN KEY (id_banco)                                          REFERENCES tab_bancos(id_banco)
+    FOREIGN KEY (id_cxp_nomina)  REFERENCES tab_enc_cxp_nomina(id_cxp_nomina),
+    FOREIGN KEY (id_empleado)    REFERENCES tab_empleados(id_empleado),
+    FOREIGN KEY (id_banco)       REFERENCES tab_bancos(id_banco)
+    -- Que el empleado tenga liquidación en el periodo del encabezado (tab_nomina)
+    -- no se puede declarar como llave foránea sin repetir el periodo aquí:
+    -- lo valida trg_det_cxp_nomina_periodo (triggers_tescxp.sql).
 );
--- Consultas tipo: "¿en qué cuentas por pagar ha ido este empleado en esta quincena?"
-CREATE INDEX idx_detcxpnom_empleado ON tab_det_cxp_nomina(ano_nomina, mes_nomina, val_periodo, id_empleado);
+-- Consultas tipo: "¿en qué cuentas por pagar ha ido este empleado?" (el periodo sale del encabezado)
+CREATE INDEX idx_detcxpnom_empleado ON tab_det_cxp_nomina(id_empleado);
 
 ------------------------------------------------
 -- TABLA DE ENCABEZADO DE CRONOGRAMA DE PAGOS --
@@ -657,6 +659,7 @@ CREATE TABLE tab_cuentas_contab_tescxp
 
 -- Las 6 filas, con la cuenta sugerida solo si ya existe en el PUC y se puede usar
 -- (activa, sin borrar y sin subcuentas). PROVEEDOR sugiere la que usa Compras.
+-- El usuario puede cambiar cualquiera en Parámetros de Tesorería › Cuentas PUC.
 DO $$
 DECLARE
     wwcta_compras   VARCHAR(20);
@@ -697,33 +700,7 @@ CREATE TABLE tab_ctas_empresa_contab_tescxp
 );
 
 --------------------------------------------------------------------------------------------------------------------------------------
--- TABLA 25: QUÉ PAGOS CONTABILIZA TESORERÍA Y CON QUÉ TIPO DE COMPROBANTE
---------------------------------------------------------------------------------------------------------------------------------------
--- El tipo es fijo (lo valida la regla). Sin llave foránea a tab_tip_comprobantes a
--- propósito: así este archivo corre aunque Contabilidad aún no haya cargado sus tipos
--- (la llave está en tab_enc_comprobantes_tescxp, que se llena después).
--- ind_genera = FALSE: otro módulo ya registra ese pago en Contabilidad.
-CREATE TABLE tab_tipos_pago_contab_tescxp
-(
-    tip_pago            CHAR(3)         NOT NULL,                                                       -- CXP proveedores · NOM nómina · INV inversores
-    nom_tipo            VARCHAR(40)     NOT NULL CHECK(LENGTH(TRIM(nom_tipo)) >= 3),                    -- Nombre en pantalla
-    val_orden           DECIMAL(1,0)    NOT NULL,                                                       -- Orden en pantalla
-    id_tipcomprobante   SMALLINT        NOT NULL,                                                       -- Tipo de comprobante de Contabilidad
-    ind_genera          BOOLEAN         NOT NULL DEFAULT TRUE,                                          -- TRUE: Tesorería genera el comprobante al aprobarse el pago
-
-    PRIMARY KEY (tip_pago),
-    CONSTRAINT chk_tip_pago_contab_tescxp CHECK(tip_pago IN ('CXP', 'NOM', 'INV')),
-    CONSTRAINT chk_tipo_comp_pago_tescxp  CHECK((tip_pago = 'NOM' AND id_tipcomprobante = 26) OR
-                                                (tip_pago IN ('CXP', 'INV') AND id_tipcomprobante = 3))
-);
-
-INSERT INTO tab_tipos_pago_contab_tescxp (tip_pago, nom_tipo, val_orden, id_tipcomprobante, ind_genera)
-VALUES ('CXP', 'Pagos a proveedores', 1, 3,  TRUE),
-       ('NOM', 'Pagos de nómina',     2, 26, TRUE),
-       ('INV', 'Pagos a inversores',  3, 3,  TRUE);
-
---------------------------------------------------------------------------------------------------------------------------------------
--- TABLA 26: PAGOS QUE VAN A CONTABILIDAD (cola y lote)
+-- TABLA 25: PAGOS QUE VAN A CONTABILIDAD (cola y lote)
 --------------------------------------------------------------------------------------------------------------------------------------
 -- La llena un trigger cuando un pago queda APROBADO. Al final de esa transacción se le
 -- asigna su lote y se genera el comprobante (num_lote deja de ser NULL). Un LOTE = los
@@ -744,7 +721,7 @@ CREATE TABLE tab_pagos_contab_tescxp
 CREATE INDEX idx_pagos_contab_tescxp_lote ON tab_pagos_contab_tescxp (id_archivo_plano, num_lote);
 
 --------------------------------------------------------------------------------------------------------------------------------------
--- TABLA 27: ENCABEZADO DE LOS COMPROBANTES DE TESORERÍA
+-- TABLA 26: ENCABEZADO DE LOS COMPROBANTES DE TESORERÍA
 --------------------------------------------------------------------------------------------------------------------------------------
 -- Estados:  PENDIENTE → ENVIADO | RECHAZADO ; RECHAZADO → ENVIADO (reenvío) ;
 --           ENVIADO → REVERTIDO. No se anulan. REVERTIDO es final (se puede generar
@@ -798,7 +775,7 @@ CREATE INDEX idx_comp_tescxp_estado_fecha ON tab_enc_comprobantes_tescxp (ind_es
 CREATE INDEX idx_comp_tescxp_archivo      ON tab_enc_comprobantes_tescxp (id_archivo_plano, num_lote);
 
 --------------------------------------------------------------------------------------------------------------------------------------
--- TABLA 28: LÍNEAS DE LOS COMPROBANTES DE TESORERÍA
+-- TABLA 27: LÍNEAS DE LOS COMPROBANTES DE TESORERÍA
 --------------------------------------------------------------------------------------------------------------------------------------
 CREATE TABLE tab_det_comprobantes_tescxp
 (
@@ -833,9 +810,6 @@ CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON ta
 FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
 
 CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_pagos_contab_tescxp
-FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
-
-CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_tipos_pago_contab_tescxp
 FOR EACH ROW EXECUTE FUNCTION fun_audit_trail();
 
 CREATE OR REPLACE TRIGGER tri_audit_trail AFTER INSERT OR UPDATE OR DELETE ON tab_ctas_empresa_contab_tescxp

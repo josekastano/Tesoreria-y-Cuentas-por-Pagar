@@ -129,3 +129,12 @@ Ya no se registran facturas sin orden de compra (desaparece la «compra directa�
 
 **Compras (compro):** no necesita cambios. Una orden solo se puede modificar o anular mientras está Pendiente, y solo las Aprobadas se facturan, así que una orden facturada no puede anularse después.
 - La orden de compra se muestra en la lista y en el detalle como un óvalo azul oscuro, igual que el del estado: «ORDEN DE COMPRA #N».
+
+## Modelo de la nómina por pagar sin datos repetidos — 07-dic-2026
+
+- `tab_det_cxp_nomina` ya **no repite** `ano_nomina`, `mes_nomina` ni `val_periodo`: el periodo vive solo en `tab_enc_cxp_nomina`. La llave del detalle sigue siendo `(id_cxp_nomina, id_empleado)`; el periodo del empleado se obtiene uniendo con el encabezado.
+- Como `tab_nomina` se identifica por periodo + empleado, la llave foránea detalle → `tab_nomina` ya no se puede declarar. La reemplazan dos triggers (`triggers_tescxp.sql`, sección 7.1): el encabezado exige que el periodo exista en `tab_nomina` (y no deja cambiarlo), y cada línea exige que el empleado tenga liquidación en el periodo del encabezado. El detalle ahora sí referencia `tab_empleados`.
+- Índice `idx_detcxpnom_empleado` ahora solo por `id_empleado`.
+- `tab_det_archivo_nomina` conserva el periodo (hace parte de su llave y de la de `tab_pagos_nomina`); al crear el archivo se copia del encabezado.
+- Funciones ajustadas: `fun_enviar_nomina_tesoreria`, `fun_crear_archivo_nomina` (`fun_inserts_tescxp.sql`) y `fun_devolver_cxp_nomina` (`fun_deletes_tescxp.sql`). El PHP no cambia.
+- **Base en uso:** correr `migracion_cxp_nomina_tescxp.sql` (verifica que ninguna línea tenga un periodo distinto al de su encabezado y quita las columnas), y luego `triggers_tescxp.sql`, `fun_inserts_tescxp.sql` y `fun_deletes_tescxp.sql`. **Base nueva:** el flujo de siempre.
