@@ -317,7 +317,7 @@ try {
     // fun_delete_enc_caja_menor falla si quedan movimientos en estado 1 o 2.
     $sum_det_caja_menor = $pdo->prepare(
         "SELECT  ind_estado,
-                 COUNT(*)              AS cant_movimientos,
+                 COUNT(id_movimiento)              AS cant_movimientos,
                  SUM(val_movimiento)   AS total_movimientos
            FROM  tab_det_caja_menor
           WHERE  id_caja_menor = :wid_caja_menor
@@ -781,7 +781,7 @@ try {
                   LIMIT 1
            ) u ON TRUE
            LEFT JOIN LATERAL (
-                 SELECT COUNT(*) AS cant_rechazos
+                 SELECT COUNT(p.id_pago) AS cant_rechazos
                    FROM tab_pagos_cxp p
                   WHERE p.id_factura  = c.id_factura
                     AND p.id_cuota    = c.id_cuota
@@ -828,10 +828,10 @@ try {
                  e.fec_programacion,
                  e.total_a_pagar,
                  e.ind_estado,
-                 (SELECT COUNT(*)
+                 (SELECT COUNT(d.id_cronograma)
                     FROM tab_det_cronopagos d
                    WHERE d.id_cronograma = e.id_cronograma)        AS cant_cuotas,
-                 (SELECT COUNT(*)
+                 (SELECT COUNT(d.id_cronograma)
                     FROM tab_det_cronopagos d
                    WHERE d.id_cronograma = e.id_cronograma
                      AND EXISTS (SELECT 1
@@ -840,7 +840,7 @@ try {
                                     AND p.id_factura    = d.id_factura
                                     AND p.id_cuota      = d.id_cuota
                                     AND p.estado_pago   = 2))      AS cant_pagadas,
-                 (SELECT COUNT(*)
+                 (SELECT COUNT(d.id_cronograma)
                     FROM tab_det_cronopagos d
                    WHERE d.id_cronograma = e.id_cronograma
                      AND EXISTS (SELECT 1
@@ -878,7 +878,7 @@ try {
                  SELECT a.id_archivo_plano,
                         a.nom_archivo,
                         a.ind_generado,
-                        COUNT(*) OVER () AS cant_archivos
+                        COUNT(a.id_archivo_plano) OVER () AS cant_archivos
                    FROM tab_enc_archivo_plano a
                   WHERE a.id_archivo_plano IN (SELECT da.id_archivo_plano
                                                  FROM tab_det_cronopagos    d
@@ -896,8 +896,8 @@ try {
            LEFT JOIN LATERAL (
                  SELECT COUNT(DISTINCT n.id_cxp_nomina)                       AS cant_nominas,
                         COUNT(dc.id_empleado)                                 AS cant_empleados,
-                        COUNT(*) FILTER (WHERE rp.estado_pago = 2)            AS emp_pagados,
-                        COUNT(*) FILTER (WHERE rp.estado_pago = 3)            AS emp_rechazados
+                        COUNT(n.id_cxp_nomina) FILTER (WHERE rp.estado_pago = 2)            AS emp_pagados,
+                        COUNT(n.id_cxp_nomina) FILTER (WHERE rp.estado_pago = 3)            AS emp_rechazados
                    FROM tab_det_cronopagos_nomina n
                    JOIN tab_det_cxp_nomina        dc ON dc.id_cxp_nomina = n.id_cxp_nomina
                    LEFT JOIN LATERAL (
@@ -955,7 +955,7 @@ try {
                  ult.id_archivo_plano,
                  ult.id_codigo,
                  ult.des_motivo,
-                 (SELECT COUNT(*)
+                 (SELECT COUNT(p2.id_pago)
                     FROM tab_pagos_cxp p2
                    WHERE p2.id_cronograma = d.id_cronograma
                      AND p2.id_factura    = d.id_factura
@@ -1292,22 +1292,22 @@ try {
                  -- (tescxp_db.sql)
                  a.cant_lineas_gen,
                  a.val_total_gen,
-                 (SELECT COUNT(*) FROM tab_descargas_archivo_plano dd WHERE dd.id_archivo_plano = a.id_archivo_plano) AS cant_descargas,
+                 (SELECT COUNT(dd.id_descarga) FROM tab_descargas_archivo_plano dd WHERE dd.id_archivo_plano = a.id_archivo_plano) AS cant_descargas,
                  -- Alertas de seguridad para la lista: descargas distintas a la foto e
                  -- inconsistencias de la respuesta del banco. La misma inconsistencia
                  -- registrada en varios intentos de importar cuenta una sola vez (igual
                  -- que en el detalle).
-                 (SELECT COUNT(*) FROM tab_descargas_archivo_plano dd
+                 (SELECT COUNT(dd.id_descarga) FROM tab_descargas_archivo_plano dd
                    WHERE dd.id_archivo_plano = a.id_archivo_plano AND dd.ind_coincide = FALSE) AS cant_desc_distintas,
-                 (SELECT COUNT(*) FROM (SELECT DISTINCT ir.num_linea, ir.nom_campo, ir.val_banco, ir.val_erp
+                 (SELECT COUNT(x.num_linea) FROM (SELECT DISTINCT ir.num_linea, ir.nom_campo, ir.val_banco, ir.val_erp
                                           FROM tab_inconsistencias_respuesta ir
                                          WHERE ir.id_archivo_plano = a.id_archivo_plano) x) AS cant_inconsistencias,
                  -- Líneas con respuesta del banco (aprobada o rechazada), de cualquier
                  -- tipo de archivo. Si ya respondió todas, las alertas quedan resueltas
                  -- (la importación es todo o nada: una inconsistencia deja líneas sin respuesta).
-                 (SELECT COUNT(*) FROM tab_pagos_cxp       p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
-               + (SELECT COUNT(*) FROM tab_pagos_nomina    p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
-               + (SELECT COUNT(*) FROM tab_pagos_inversion p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3)) AS cant_con_respuesta,
+                 (SELECT COUNT(p.id_pago) FROM tab_pagos_cxp       p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
+               + (SELECT COUNT(p.id_pago_nomina) FROM tab_pagos_nomina    p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
+               + (SELECT COUNT(p.id_pago_inversion) FROM tab_pagos_inversion p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3)) AS cant_con_respuesta,
                  -- El encabezado no guarda el tipo: sale de la tabla de detalle
                  -- que tiene sus líneas (mismo criterio que fun_tipo_archivo_plano).
                  t.tipo_archivo,
@@ -1331,9 +1331,9 @@ try {
                  vi.cant_proyectos,
                  vi.max_vencimiento,
                  CASE t.tipo_archivo
-                      WHEN 'NOMINA'    THEN (SELECT COUNT(*) FROM tab_det_archivo_nomina    n WHERE n.id_archivo_plano = a.id_archivo_plano)
-                      WHEN 'INVERSION' THEN (SELECT COUNT(*) FROM tab_det_archivo_inversion i WHERE i.id_archivo_plano = a.id_archivo_plano)
-                      ELSE                  (SELECT COUNT(*) FROM tab_det_archivo_plano     d WHERE d.id_archivo_plano = a.id_archivo_plano)
+                      WHEN 'NOMINA'    THEN (SELECT COUNT(n.id_empleado) FROM tab_det_archivo_nomina    n WHERE n.id_archivo_plano = a.id_archivo_plano)
+                      WHEN 'INVERSION' THEN (SELECT COUNT(i.id_inversor) FROM tab_det_archivo_inversion i WHERE i.id_archivo_plano = a.id_archivo_plano)
+                      ELSE                  (SELECT COUNT(d.id_factura) FROM tab_det_archivo_plano     d WHERE d.id_archivo_plano = a.id_archivo_plano)
                  END AS cant_lineas,
                  CASE t.tipo_archivo
                       WHEN 'NOMINA'    THEN (SELECT COALESCE(SUM(n.val_a_pagar), 0) FROM tab_det_archivo_nomina    n WHERE n.id_archivo_plano = a.id_archivo_plano)
@@ -1341,10 +1341,10 @@ try {
                       ELSE                  (SELECT COALESCE(SUM(d.val_a_pagar), 0) FROM tab_det_archivo_plano     d WHERE d.id_archivo_plano = a.id_archivo_plano)
                  END AS total,
                  -- Respuestas del banco en archivos de nómina o de inversiones
-                 (SELECT COUNT(*) FROM tab_pagos_nomina    p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago = 2)
-               + (SELECT COUNT(*) FROM tab_pagos_inversion p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago = 2) AS nom_aprobados,
-                 (SELECT COUNT(*) FROM tab_pagos_nomina    p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago = 3)
-               + (SELECT COUNT(*) FROM tab_pagos_inversion p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago = 3) AS nom_rechazados
+                 (SELECT COUNT(p.id_pago_nomina) FROM tab_pagos_nomina    p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago = 2)
+               + (SELECT COUNT(p.id_pago_inversion) FROM tab_pagos_inversion p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago = 2) AS nom_aprobados,
+                 (SELECT COUNT(p.id_pago_nomina) FROM tab_pagos_nomina    p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago = 3)
+               + (SELECT COUNT(p.id_pago_inversion) FROM tab_pagos_inversion p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago = 3) AS nom_rechazados
            FROM  tab_enc_archivo_plano a
            JOIN  tab_bancos            b  ON b.id_banco = a.id_banco
            CROSS JOIN LATERAL (
@@ -1369,7 +1369,7 @@ try {
                                                    AND c.id_inversor = i.id_inversor
                                                    AND c.id_cuota    = i.id_cuota
                   WHERE i.id_archivo_plano = a.id_archivo_plano
-                 HAVING COUNT(*) > 0
+                 HAVING COUNT(i.id_inversor) > 0
            ) vi ON TRUE
           ORDER BY a.id_archivo_plano DESC"
     );
@@ -1456,22 +1456,22 @@ try {
                  -- (tescxp_db.sql)
                  a.cant_lineas_gen,
                  a.val_total_gen,
-                 (SELECT COUNT(*) FROM tab_descargas_archivo_plano dd WHERE dd.id_archivo_plano = a.id_archivo_plano) AS cant_descargas,
+                 (SELECT COUNT(dd.id_descarga) FROM tab_descargas_archivo_plano dd WHERE dd.id_archivo_plano = a.id_archivo_plano) AS cant_descargas,
                  -- Alertas de seguridad para la lista: descargas distintas a la foto e
                  -- inconsistencias de la respuesta del banco. La misma inconsistencia
                  -- registrada en varios intentos de importar cuenta una sola vez (igual
                  -- que en el detalle).
-                 (SELECT COUNT(*) FROM tab_descargas_archivo_plano dd
+                 (SELECT COUNT(dd.id_descarga) FROM tab_descargas_archivo_plano dd
                    WHERE dd.id_archivo_plano = a.id_archivo_plano AND dd.ind_coincide = FALSE) AS cant_desc_distintas,
-                 (SELECT COUNT(*) FROM (SELECT DISTINCT ir.num_linea, ir.nom_campo, ir.val_banco, ir.val_erp
+                 (SELECT COUNT(x.num_linea) FROM (SELECT DISTINCT ir.num_linea, ir.nom_campo, ir.val_banco, ir.val_erp
                                           FROM tab_inconsistencias_respuesta ir
                                          WHERE ir.id_archivo_plano = a.id_archivo_plano) x) AS cant_inconsistencias,
                  -- Líneas con respuesta del banco (aprobada o rechazada), de cualquier
                  -- tipo de archivo. Si ya respondió todas, las alertas quedan resueltas
                  -- (la importación es todo o nada: una inconsistencia deja líneas sin respuesta).
-                 (SELECT COUNT(*) FROM tab_pagos_cxp       p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
-               + (SELECT COUNT(*) FROM tab_pagos_nomina    p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
-               + (SELECT COUNT(*) FROM tab_pagos_inversion p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3)) AS cant_con_respuesta,
+                 (SELECT COUNT(p.id_pago) FROM tab_pagos_cxp       p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
+               + (SELECT COUNT(p.id_pago_nomina) FROM tab_pagos_nomina    p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3))
+               + (SELECT COUNT(p.id_pago_inversion) FROM tab_pagos_inversion p WHERE p.id_archivo_plano = a.id_archivo_plano AND p.estado_pago IN (2, 3)) AS cant_con_respuesta,
                  -- El encabezado no guarda el tipo: sale de la tabla de detalle
                  -- que tiene sus líneas (mismo criterio que fun_tipo_archivo_plano).
                  t.tipo_archivo,
@@ -1518,7 +1518,7 @@ try {
                                                    AND c.id_inversor = i.id_inversor
                                                    AND c.id_cuota    = i.id_cuota
                   WHERE i.id_archivo_plano = a.id_archivo_plano
-                 HAVING COUNT(*) > 0
+                 HAVING COUNT(i.id_inversor) > 0
            ) vi ON TRUE
           WHERE  a.id_archivo_plano = :wid_archivo_plano"
     );
@@ -1548,7 +1548,7 @@ try {
 
     // ---- TOTAL Y CANTIDAD DE REGISTROS (registro de control del archivo) ----
     $sum_det_archivo_plano = $pdo->prepare(
-        "SELECT  COUNT(*)                        AS cant_registros,
+        "SELECT  COUNT(id_factura)                        AS cant_registros,
                  COALESCE(SUM(val_a_pagar), 0)   AS total_a_debitar
            FROM  tab_det_archivo_plano
           WHERE  id_archivo_plano = :wid_archivo_plano"
@@ -2031,8 +2031,8 @@ try {
                   LIMIT 1
            ) ar ON TRUE
            LEFT JOIN LATERAL (
-                 SELECT COUNT(*) FILTER (WHERE p.estado_pago = 2) AS cant_aprobados,
-                        COUNT(*) FILTER (WHERE p.estado_pago = 3) AS cant_rechazados
+                 SELECT COUNT(d.id_empleado) FILTER (WHERE p.estado_pago = 2) AS cant_aprobados,
+                        COUNT(d.id_empleado) FILTER (WHERE p.estado_pago = 3) AS cant_rechazados
                    FROM tab_det_archivo_nomina d
                    JOIN tab_pagos_nomina       p ON p.id_archivo_plano = d.id_archivo_plano
                                                 AND p.ano_nomina       = d.ano_nomina
@@ -2134,8 +2134,8 @@ try {
                   LIMIT 1
            ) ar ON TRUE
            LEFT JOIN LATERAL (
-                 SELECT COUNT(*) FILTER (WHERE p.estado_pago = 2) AS cant_aprobados,
-                        COUNT(*) FILTER (WHERE p.estado_pago = 3) AS cant_rechazados
+                 SELECT COUNT(d.id_empleado) FILTER (WHERE p.estado_pago = 2) AS cant_aprobados,
+                        COUNT(d.id_empleado) FILTER (WHERE p.estado_pago = 3) AS cant_rechazados
                    FROM tab_det_archivo_nomina d
                    JOIN tab_pagos_nomina       p ON p.id_archivo_plano = d.id_archivo_plano
                                                 AND p.ano_nomina       = d.ano_nomina

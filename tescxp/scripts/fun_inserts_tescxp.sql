@@ -1713,7 +1713,7 @@ BEGIN
       FOR UPDATE;
 
 -- ¿HAY EMPLEADOS PARA ENVIAR? (sin enviar o rechazados, con neto mayor a cero)
-    SELECT COUNT(*), COALESCE(SUM(val_neto), 0)
+    SELECT COUNT(id_empleado), COALESCE(SUM(val_neto), 0)
       INTO wcantidad, wtotal
       FROM tab_nomina
      WHERE ano_nomina  = wano_nomina
@@ -1734,7 +1734,7 @@ BEGIN
     END IF;
 
 -- VALIDAR DATOS BANCARIOS DE CADA EMPLEADO (se listan todos los que fallan)
-    SELECT COUNT(*),
+    SELECT COUNT(x.motivo),
            STRING_AGG(x.motivo, '; ' ORDER BY x.motivo)
       INTO wcant_errores, werrores
       FROM (SELECT TRIM(e.nom_empleado || ' ' || e.ape_empleado) || ' (' || n.id_empleado || '): ' ||
@@ -1881,8 +1881,8 @@ BEGIN
     END IF;
 
     -- Cada línea del archivo tiene a lo sumo una respuesta (fun_insert_pagos_nomina)
-    SELECT COUNT(*) FILTER (WHERE p.estado_pago IS NULL OR p.estado_pago = 1),
-           COUNT(*) FILTER (WHERE p.estado_pago = 3)
+    SELECT COUNT(da.id_empleado) FILTER (WHERE p.estado_pago IS NULL OR p.estado_pago = 1),
+           COUNT(da.id_empleado) FILTER (WHERE p.estado_pago = 3)
       INTO wsin_respuesta, wrechazados
       FROM tab_det_archivo_nomina da
       LEFT JOIN tab_pagos_nomina  p ON p.id_archivo_plano = da.id_archivo_plano
@@ -2095,7 +2095,7 @@ BEGIN
     END IF;
 
 -- LOS BANCOS DE DESTINO SIGUEN ACTIVOS
-    SELECT COUNT(*), STRING_AGG(d.nom_empleado || ' (' || b.nom_banco || ')', ', ' ORDER BY d.nom_empleado)
+    SELECT COUNT(d.id_cxp_nomina), STRING_AGG(d.nom_empleado || ' (' || b.nom_banco || ')', ', ' ORDER BY d.nom_empleado)
       INTO wcant_errores, werrores
       FROM tab_det_cxp_nomina d
       JOIN tab_bancos         b ON b.id_banco = d.id_banco
@@ -2430,7 +2430,7 @@ BEGIN
       FOR UPDATE;
 
 -- ¿HAY CUOTAS PARA ENVIAR?
-    SELECT COUNT(*) INTO wcantidad
+    SELECT COUNT(c.id_cuota) INTO wcantidad
       FROM tab_cuotas_inversion c
       JOIN tab_inversiones      n ON n.id_proyecto = c.id_proyecto AND n.id_inversor = c.id_inversor
      WHERE c.ind_aprobada     = TRUE
@@ -2445,7 +2445,7 @@ BEGIN
     END IF;
 
 -- VALIDAR LOS DATOS BANCARIOS DE CADA CUOTA (se listan todas las que fallan)
-    SELECT COUNT(*),
+    SELECT COUNT(x.motivo),
            STRING_AGG(x.motivo, '; ' ORDER BY x.motivo)
       INTO wcant_errores, werrores
       FROM (SELECT COALESCE(TRIM(i.nom_inversor), '') || ' (' || c.id_inversor || ', proyecto ' || c.id_proyecto || ', cuota ' || c.id_cuota || '): ' ||
@@ -2520,7 +2520,7 @@ BEGIN
 -- inversiones (los que tienen líneas en tab_det_archivo_inversion) con ese nombre.
     wnom_base := 'INVERSION_' || TO_CHAR(wfec_corte, 'YYYY_MM_DD');
 
-    SELECT COUNT(*) INTO wenvios_previos
+    SELECT COUNT(a.id_archivo_plano) INTO wenvios_previos
       FROM tab_enc_archivo_plano a
      WHERE (a.nom_archivo = wnom_base OR a.nom_archivo LIKE wnom_base || '\_R%')
        AND EXISTS (SELECT 1 FROM tab_det_archivo_inversion d WHERE d.id_archivo_plano = a.id_archivo_plano);
@@ -2952,7 +2952,7 @@ BEGIN
         RAISE EXCEPTION 'No se pudo recuperar el encabezado del archivo plano recién creado.';
     END IF;
 
-    FOR wlinea IN SELECT * FROM jsonb_array_elements(wdetalle) LOOP
+    FOR wlinea IN SELECT e.value FROM jsonb_array_elements(wdetalle) AS e LOOP
         PERFORM fun_insert_det_archivo_plano(wid_archivo_plano,
                                              (wlinea->>'id_cronograma')::DECIMAL,
                                              (wlinea->>'id_factura')::DECIMAL,
@@ -3006,7 +3006,7 @@ BEGIN
     SELECT MAX(id_cronograma) INTO wid_cronograma FROM tab_enc_cronopagos;
 
     IF wcant_cuotas > 0 THEN
-        FOR wcuota IN SELECT * FROM jsonb_array_elements(wcuotas) LOOP
+        FOR wcuota IN SELECT e.value FROM jsonb_array_elements(wcuotas) AS e LOOP
             PERFORM fun_insert_det_cronopagos(wid_cronograma,
                                               (wcuota->>'id_factura')::DECIMAL,
                                               (wcuota->>'id_cuota')::DECIMAL);
@@ -3014,7 +3014,7 @@ BEGIN
     END IF;
 
     IF wcant_nominas > 0 THEN
-        FOR wnomina IN SELECT * FROM jsonb_array_elements(wnominas) LOOP
+        FOR wnomina IN SELECT e.value FROM jsonb_array_elements(wnominas) AS e LOOP
             PERFORM fun_insert_det_cronopagos_nomina(wid_cronograma,
                                                      (wnomina->>'id_cxp_nomina')::DECIMAL);
         END LOOP;

@@ -237,7 +237,7 @@ BEGIN
     END IF;
 
 -- CUOTAS EN ARCHIVOS PLANOS: pago en proceso, no se puede eliminar
-    SELECT COUNT(*), string_agg(DISTINCT '#' || id_archivo_plano::TEXT, ', ')
+    SELECT COUNT(id_archivo_plano), string_agg(DISTINCT '#' || id_archivo_plano::TEXT, ', ')
       INTO wcant, warchivos
       FROM tab_det_archivo_plano
      WHERE id_cronograma = wid_cronograma;
@@ -328,8 +328,8 @@ BEGIN
     END IF;
 
 -- (cxp-nomina 30-nov) Las nóminas programadas también cuentan como líneas del cronograma
-    IF (SELECT COUNT(*) FROM tab_det_cronopagos        WHERE id_cronograma = wid_cronograma)
-     + (SELECT COUNT(*) FROM tab_det_cronopagos_nomina WHERE id_cronograma = wid_cronograma) <= 1 THEN
+    IF (SELECT COUNT(id_cronograma) FROM tab_det_cronopagos        WHERE id_cronograma = wid_cronograma)
+     + (SELECT COUNT(id_cronograma) FROM tab_det_cronopagos_nomina WHERE id_cronograma = wid_cronograma) <= 1 THEN
         RAISE EXCEPTION 'No es posible quitar la única cuota del cronograma #%. Un cronograma debe conservar al menos un pago; si ya no lo necesita, elimínelo completo desde la lista de cronogramas.', wid_cronograma;
     END IF;
 
@@ -581,8 +581,8 @@ BEGIN
     END IF;
 
 -- EL CRONOGRAMA DEBE CONSERVAR AL MENOS UN PAGO (cuota o nómina)
-    IF (SELECT COUNT(*) FROM tab_det_cronopagos        WHERE id_cronograma = wid_cronograma)
-     + (SELECT COUNT(*) FROM tab_det_cronopagos_nomina WHERE id_cronograma = wid_cronograma) <= 1 THEN
+    IF (SELECT COUNT(id_cronograma) FROM tab_det_cronopagos        WHERE id_cronograma = wid_cronograma)
+     + (SELECT COUNT(id_cronograma) FROM tab_det_cronopagos_nomina WHERE id_cronograma = wid_cronograma) <= 1 THEN
         RAISE EXCEPTION 'No se puede quitar el último pago del cronograma %. Un cronograma debe conservar al menos un pago; si desea dejarlo vacío, elimine el cronograma completo.', wid_cronograma;
     END IF;
 
