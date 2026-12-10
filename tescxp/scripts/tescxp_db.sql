@@ -51,6 +51,7 @@ CREATE TABLE tab_pmtros_tescxp
     fec_diapago2        DECIMAL(1,0)        NOT NULL CHECK((fec_diapago2) >= 1 AND (fec_diapago2) <= 6) DEFAULT 3,                          -- Día #2 en el que la empresa decide pagar
     fec_diapago3        DECIMAL(1,0)        NOT NULL CHECK((fec_diapago3) >= 1 AND (fec_diapago3) <= 6) DEFAULT 5,                          -- Día #3 en el que la empresa decide pagar
     val_min_reembolso   DECIMAL(8,0)        NOT NULL CHECK((val_min_reembolso >= 0) AND (val_min_reembolso <= 99999999)) DEFAULT 0,         -- Valor mínimo de reembolso para crear otra caja menor
+    ind_nc_manual       BOOLEAN             NOT NULL DEFAULT TRUE,                                                                          -- (09-dic) TRUE: al programar se pueden elegir a mano las notas crédito / FALSE: solo la sugerencia automática
     ind_borrado         BOOLEAN             NOT NULL DEFAULT FALSE,                                                                         -- TRUE: Borrado lógico (Inactivo) / FALSE: Activo
 
     PRIMARY KEY         (id_empresa),
@@ -295,7 +296,8 @@ CREATE TABLE tab_det_cronopagos
     id_cronograma       DECIMAL(10,0) 		NOT NULL CHECK((id_cronograma) >= 0 AND (id_cronograma) <= 9999999999),             						   -- Identificador del cronograma
 	id_factura          DECIMAL(8,0)        NOT NULL CHECK((id_factura) >= 1 AND (id_factura) <= 99999999),                     						   -- Identificador de la factura
     id_cuota            DECIMAL(2,0)        NOT NULL CHECK((id_cuota) >= 1 AND (id_cuota) <= 99),                              						       -- Número de cuota que se va a pagar en el cronograma
-    val_a_pagar         DECIMAL(10,0)       NOT NULL CHECK((val_a_pagar) >= 0 AND (val_a_pagar) <= 9999999999),                                            -- Monto a pagar por cada cuota factura
+    val_a_pagar         DECIMAL(10,0)       NOT NULL CHECK((val_a_pagar) >= 0 AND (val_a_pagar) <= 9999999999),                                            -- Monto a pagar por cada cuota factura (cuota - notas crédito)
+    val_nota_credito    DECIMAL(10,0)       NOT NULL DEFAULT 0 CHECK((val_nota_credito) >= 0 AND (val_nota_credito) <= 9999999999),                        -- (09-dic) Notas crédito del proveedor descontadas de la cuota (Compras: tab_aplica_nc_compro)
 
     PRIMARY KEY(id_cronograma,id_factura,id_cuota),
     FOREIGN KEY(id_cronograma)              REFERENCES tab_enc_cronopagos(id_cronograma),

@@ -44,7 +44,7 @@ function showToast(message, type = 'success') {
 // 2. ESTADO DEL FORMULARIO (cambios sin guardar)
 // ============================================================
 // (01-dic) El monto se compara por el campo oculto (solo dígitos), no por el visible con puntos
-const CAMPOS      = ['diapago1', 'diapago2', 'diapago3', 'min-reembolso-val'];
+const CAMPOS      = ['diapago1', 'diapago2', 'diapago3', 'min-reembolso-val', 'nc-manual-val'];
 const CAMPOS_DIA  = ['diapago1', 'diapago2', 'diapago3'];
 const MAX_DIAS    = 3;
 const NOMBRES_DIA = { 1: 'Lunes', 2: 'Martes', 3: 'Miércoles', 4: 'Jueves', 5: 'Viernes', 6: 'Sábado' };
@@ -316,10 +316,18 @@ function initPmtrosModule() {
 
     document.getElementById('min-reembolso')?.addEventListener('input', onInputReembolso);
 
+    // (09-dic) Interruptor de notas crédito: el campo oculto lleva 1/0 al servidor
+    document.getElementById('chk-nc-manual')?.addEventListener('change', e => {
+        setVal('nc-manual-val', e.target.checked ? '1' : '0');
+        marcarEstado();
+    });
+
     // ---------- RESTABLECER ----------
     document.getElementById('btn-reset-pmtros')?.addEventListener('click', () => {
         CAMPOS.forEach(id => setVal(id, snapshotInicial[id]));
         pintarReembolso();
+        const chkNc = document.getElementById('chk-nc-manual');
+        if (chkNc) chkNc.checked = val('nc-manual-val') === '1';
         clearAllFieldErrors();
         updateWeekStrip();
         marcarEstado();

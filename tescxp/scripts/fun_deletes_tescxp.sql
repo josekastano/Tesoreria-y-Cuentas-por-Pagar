@@ -261,6 +261,14 @@ BEGIN
 -- (01-dic) Sus cuotas y nóminas salen del cronograma y vuelven a quedar
 -- pendientes por programar (trg_calcular_total_cronograma y
 -- trg_calcular_total_cronograma_nomina recalculan el total).
+-- (09-dic) Una cuota que quedó pagada con notas crédito ya no se puede quitar
+    IF EXISTS (SELECT 1 FROM tab_det_cronopagos d
+                 JOIN tab_cuotasxfactura c ON c.id_factura = d.id_factura AND c.id_cuota = d.id_cuota
+                WHERE d.id_cronograma = wid_cronograma AND c.ind_pagada = TRUE) THEN
+        RAISE EXCEPTION 'No es posible eliminar el cronograma «%» (#%) porque tiene cuotas que ya quedaron pagadas con notas crédito.', wnom_cronograma, wid_cronograma;
+    END IF;
+-- (09-dic) Las notas crédito de sus cuotas vuelven a quedar por aplicar
+    PERFORM fun_liberar_nc_compro(wid_cronograma, NULL, NULL, COALESCE(fun_usuario_erp(), 'SISTEMA'), 'Se eliminó el cronograma');
     DELETE FROM tab_det_cronopagos        WHERE id_cronograma = wid_cronograma;
     DELETE FROM tab_det_cronopagos_nomina WHERE id_cronograma = wid_cronograma;
 
@@ -333,6 +341,13 @@ BEGIN
         RAISE EXCEPTION 'No es posible quitar la única cuota del cronograma #%. Un cronograma debe conservar al menos un pago; si ya no lo necesita, elimínelo completo desde la lista de cronogramas.', wid_cronograma;
     END IF;
 
+-- (09-dic) Una cuota que quedó pagada con notas crédito ya no se puede quitar
+    IF EXISTS (SELECT 1 FROM tab_cuotasxfactura
+                WHERE id_factura = wid_factura AND id_cuota = wid_cuota AND ind_pagada = TRUE) THEN
+        RAISE EXCEPTION 'La cuota % de la factura % ya quedó pagada (con notas crédito) y no se puede quitar del cronograma.', wid_cuota, wid_factura;
+    END IF;
+-- (09-dic) Sus notas crédito vuelven a quedar por aplicar
+    PERFORM fun_liberar_nc_compro(wid_cronograma, wid_factura, wid_cuota, COALESCE(fun_usuario_erp(), 'SISTEMA'), 'Se quitó la cuota del cronograma');
 -- SE BORRA LA LÍNEA (trg_calcular_total_cronograma recalcula total_a_pagar)
     DELETE FROM tab_det_cronopagos
     WHERE  id_cronograma = wid_cronograma

@@ -3,6 +3,10 @@
 // ============================================================
 // 1. HELPERS GENERALES
 // ============================================================
+// (09-dic) Estado de las notas crédito (sección 9): arriba para que exista desde el inicio
+const ncSeleccion = {};   // cuotas con notas elegidas a mano: 'idf:idc' -> [{id_devolucion, id_conformidad, valor}]
+let   ncModal       = null;   // (10-dic) ventana «Notas crédito de la cuota» abierta (borrador)
+
 function val(id)           { return document.getElementById(id)?.value ?? ''; }
 function setVal(id, value) { const el = document.getElementById(id); if (el) el.value = value ?? ''; }
 function setText(id, text) { const el = document.getElementById(id); if (el) el.textContent = text ?? ''; }
@@ -640,7 +644,11 @@ function updateSeleccionCuotas() {
 
     setVal('hid-cuotas-seleccionadas', claves.join(','));
     setVal('hid-nominas-seleccionadas', Array.from(nominas).map(cb => cb.value).join(','));
-    setText('crono-total-seleccionado', formatCurrency(total));
+    // (09-dic) Notas crédito del proveedor: el total es lo que sale del banco
+    const { totalNc } = ncPintarNuevo();
+    setText('crono-total-seleccionado', formatCurrency(total - totalNc));
+    const ncTxt = document.getElementById('crono-total-nc');
+    if (ncTxt) { ncTxt.hidden = totalNc <= 0; ncTxt.textContent = totalNc > 0 ? `Notas crédito −${formatCurrency(totalNc)}` : ''; }
 
     // (01-dic) Contadores de las pestañas y casilla «todas» del encabezado
     setText('picker-cnt-cuotas', `${checkboxes.length} de ${document.querySelectorAll('.cuota-checkbox').length}`);
@@ -943,6 +951,7 @@ function openNewModal() {
     setVal('hid-nominas-seleccionadas', '');
     pintarCampoFecha('new-fec-prog');
     document.querySelectorAll('.cuota-checkbox, .nomina-checkbox').forEach(cb => { cb.checked = false; });
+    Object.keys(ncSeleccion).forEach(k => delete ncSeleccion[k]);   // (09-dic) notas elegidas a mano
     reiniciarPicker();
     updateSeleccionCuotas();
     marcarCuotasPorFecha();
@@ -1063,23 +1072,42 @@ function renderCuotaDetalle(d, crono, pagado) {
         nota = `Archivo #${d.id_archivo_plano}`;
     }
 
+    // (09-dic) Notas crédito descontadas de la cuota
+    const ncCuota = (cd.nc || []).filter(a => String(a.id_factura) === String(d.id_factura) && String(a.id_cuota) === String(d.id_cuota));
+    const valNc   = Number(d.val_nota_credito) || 0;
+    if (d.estado_cuota === 'PAGADA' && !d.id_pago && valNc > 0) {
+        nota = 'Pagada con notas crédito · no fue al banco';
+    }
+    const ncTexto = ncCuota.length
+        ? ncCuota.map(a => `${a.num_nota_credito} ${formatCurrency(a.val_aplicado)}`).join(' · ')
+        : (valNc > 0 ? `Notas crédito ${formatCurrency(valNc)}` : '');
+    const puedeCambiarNc = !pagado && d.estado_cuota === 'SIN_ENVIAR' && !(d.ind_pagada === true || d.ind_pagada === 't')
+        && (ncCuota.length > 0 || ncNotasDe(d.id_proveedor).length > 0);
+
     // Solo se puede quitar una cuota que todavía no ha ido al banco
-    const puedeEliminar = !pagado && d.estado_cuota === 'SIN_ENVIAR';
+    const puedeEliminar = !pagado && d.estado_cuota === 'SIN_ENVIAR' && !(d.ind_pagada === true || d.ind_pagada === 't');
     const accion = puedeEliminar
         ? `<button type="button" class="btn-icon-sm reject btn-del-detalle"
                 data-cronograma="${escapeHtml(crono.id_cronograma)}" data-factura="${escapeHtml(d.id_factura)}" data-cuota="${escapeHtml(d.id_cuota)}"
                 title="Quitar la cuota del cronograma" aria-label="Quitar la cuota ${escapeHtml(d.id_cuota)} de la factura ${escapeHtml(d.id_factura)}">
                 <i class="fas fa-trash"></i>
            </button>`
-        : '<span></span>';
+        : '';
+    // (10-dic) Notas crédito: botón en la columna de acciones (la fila no crece)
+    const btnNc = puedeCambiarNc
+        ? `<button type="button" class="btn-nc-cambiar${ncCuota.length ? ' con-notas' : ''}" data-factura="${escapeHtml(d.id_factura)}" data-cuota="${escapeHtml(d.id_cuota)}"
+                title="${ncCuota.length ? 'Cambiar las notas crédito descontadas de esta cuota' : 'Descontar notas crédito del proveedor en esta cuota'}">
+                <i class="fas fa-receipt"></i> ${ncCuota.length ? 'Cambiar notas' : 'Aplicar notas'}
+           </button>`
+        : '';
 
     return `
         <div class="cd-fila${d.estado_cuota === 'RECHAZADA' ? ' rechazada' : ''}">
-            <span><b title="${escapeHtml(d.nom_tercero)}">${escapeHtml(d.nom_tercero)}</b><small>Factura #${escapeHtml(d.id_factura)} · Cuota ${escapeHtml(d.id_cuota)}</small></span>
+            <span><b title="${escapeHtml(d.nom_tercero)}">${escapeHtml(d.nom_tercero)}</b><small title="${escapeHtml(ncTexto)}">Factura #${escapeHtml(d.id_factura)} · Cuota ${escapeHtml(d.id_cuota)}${valNc > 0 ? ` · <span class="cd-nc"><i class="fas fa-receipt"></i> NC −${formatCurrency(valNc)}</span>` : ''}</small></span>
             <span><b>${formatDate(d.fec_vencimiento)}</b></span>
             <span><span class="cuota-estado ${e.clase}"><i class="fas ${e.icono}"></i> ${e.texto}</span>${nota ? `<small class="${d.estado_cuota === 'RECHAZADA' ? 'rechazo' : ''}" title="${escapeHtml(nota)}">${escapeHtml(nota)}</small>` : ''}</span>
-            <span class="cd-valor">${formatCurrency(d.val_a_pagar)}</span>
-            ${accion}
+            <span class="cd-valor">${valNc > 0 ? `<s>${formatCurrency(d.val_cuota)}</s>` : ''}${formatCurrency(d.val_a_pagar)}</span>
+            <div class="cd-acciones">${btnNc}${accion}</div>
         </div>`;
 }
 
@@ -1347,8 +1375,13 @@ function openDetailModal(crono) {
     const notas = [];
     if (rechazadas > 0)    notas.push('Las cuotas rechazadas ya están disponibles para un cronograma nuevo.');
     if (empRechazados > 0) notas.push('Los empleados rechazados vuelven a Liquidar Nómina para que Gestión Humana los corrija y reenvíe.');
+    // (09-dic) Si todas las cuotas se pagaron con notas crédito, el cronograma no pasó por el banco
+    const soloNotas = pagado && Number(crono.cant_pagadas_nc || 0) > 0
+        && Number(crono.cant_pagadas_nc) === Number(crono.cant_cuotas || 0) && !Number(crono.cant_empleados || 0);
     const aviso = pagado
-        ? { icono: 'fa-lock', clase: 'cerrado', texto: `El banco ya respondió este cronograma: quedó cerrado y no se puede editar.${notas.length ? ' ' + notas.join(' ') : ''}` }
+        ? { icono: 'fa-lock', clase: 'cerrado', texto: soloNotas
+            ? 'Las notas crédito del proveedor cubrieron todas las cuotas: se pagó sin ir al banco y quedó cerrado.'
+            : `El banco ya respondió este cronograma: quedó cerrado y no se puede editar.${notas.length ? ' ' + notas.join(' ') : ''}` }
         : { icono: 'fa-info-circle', clase: '', texto: 'Puede quitar las cuotas y nóminas que aún no van en un archivo plano (botón de la papelera).' };
 
     // Fecha: "en 3 días", "hoy", "hace 2 días"
@@ -1385,6 +1418,7 @@ function openDetailModal(crono) {
             if (cd.crono !== crono) return;   // se abrió otro mientras cargaba
             if (!result.success) { cd.estado = 'error'; cdRender(); return; }
             cd.detalle     = result.detalle || [];
+            cd.nc          = result.notas_credito || [];   // (09-dic) notas crédito de sus cuotas
             cd.nominas     = result.nominas || [];
             cd.disponibles = result.nominas_disponibles || [];
             cd.estado      = 'ok';
@@ -1651,6 +1685,8 @@ function celdaAvance(c) {
     const sinResp = total - pagadas - rechazadas;
     const texto = pagadas + rechazadas === 0
         ? 'Sin respuesta del banco'
+        : (Number(c.cant_pagadas_nc || 0) === total && pagadas === total)
+        ? (total === 1 ? 'Pagado con nota crédito' : 'Pagados con notas crédito')
         : `${pagadas} de ${total} ${pagadas === 1 && total === 1 ? 'pagado' : 'pagados'}${rechazadas ? ` · <b>${rechazadas} ${rechazadas === 1 ? 'rechazado' : 'rechazados'}</b>` : ''}`;
     return `<div class="crono-avance" title="${pagadas} pagos aprobados · ${rechazadas} rechazados · ${sinResp} sin respuesta">
                 <div class="crono-barra" aria-hidden="true">
@@ -1761,6 +1797,7 @@ function initCronoModule() {
     // Los formularios (nuevo / editar) se cierran solo con la X o Cancelar.
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape' || selectorFechaAbierto()) return;
+        if (ncModalAbierto()) return;   // (10-dic) es un formulario: no cierra nada (ni el detalle de abajo)
         const abierto = id => { const m = document.getElementById(id); return m && !m.classList.contains('hidden'); };
         if (abierto('modal-confirm-vencidas')) cerrarConfirmVencidas();
         else if (abierto('modal-confirm-eliminar')) cerrarConfirmEliminar();
@@ -1875,3 +1912,388 @@ function initCronoModule() {
         }
     });
 }
+
+
+// ============================================================
+// 9. (09-dic) NOTAS CRÉDITO DEL PROVEEDOR
+// ------------------------------------------------------------
+// Las notas son de Compras (notasCreditoData: notas con saldo por aplicar).
+// Al marcar una cuota se sugieren solas: primero las de la misma orden de
+// compra de la cuota y después de la más antigua a la más reciente. Si
+// Parámetros de Tesorería lo permite (ncManualPermitido), «Elegir notas» deja
+// escoger cuáles y cuánto de cada una (también una parte de una nota).
+// La pantalla solo muestra la cuenta: la base vuelve a calcular y valida los
+// saldos al guardar (fun_aplicar_nc_compro).
+// ============================================================
+function ncId(n) { return `${n.id_devolucion}-${n.id_conformidad}`; }
+function ncNotasDe(prov) {
+    return (typeof notasCreditoData !== 'undefined' ? notasCreditoData : []).filter(n => String(n.id_proveedor) === String(prov));
+}
+function ncFecha(f) { return formatDate(String(f || '').slice(0, 10)); }
+
+function ncOrdenSugerido(notas, orden) {
+    return [...notas].sort((a, b) =>
+        (String(b.id_ordencompra) === String(orden)) - (String(a.id_ordencompra) === String(orden))
+        || String(a.fec_resolucion).localeCompare(String(b.fec_resolucion))
+        || Number(a.id_devolucion) - Number(b.id_devolucion)
+        || Number(a.id_conformidad) - Number(b.id_conformidad));
+}
+
+// Reparte las notas de un proveedor en una cuota. disponibles: { idNota: saldo }.
+// elegidas: null = automático, o la lista elegida a mano. Devuelve [{nota, valor}].
+function ncRepartir(notas, orden, valMax, disponibles, elegidas) {
+    let restante = Number(valMax) || 0;
+    const usadas = [];
+    const usar = (nota, pedido) => {
+        const v = Math.max(0, Math.min(Number(pedido) || 0, disponibles[ncId(nota)] || 0, restante));
+        if (v > 0) { usadas.push({ nota, valor: v }); disponibles[ncId(nota)] -= v; restante -= v; }
+    };
+    if (elegidas) {
+        elegidas.forEach(e => { const n = notas.find(x => ncId(x) === ncId(e)); if (n) usar(n, e.valor); });
+    } else {
+        ncOrdenSugerido(notas, orden).forEach(n => usar(n, Infinity));
+    }
+    return usadas;
+}
+
+// Cuenta de las cuotas marcadas en el nuevo cronograma, en el orden de la lista
+// (el mismo en que se envían y la base las aplica).
+function ncCalcularNuevo() {
+    const saldos = {};
+    (typeof notasCreditoData !== 'undefined' ? notasCreditoData : []).forEach(n => { saldos[ncId(n)] = Number(n.val_saldo) || 0; });
+    const res = {};
+    document.querySelectorAll('.cuota-checkbox:checked').forEach(cb => {
+        const notas = ncNotasDe(cb.dataset.proveedor);
+        if (!notas.length) return;
+        const antes  = { ...saldos };
+        const usadas = ncRepartir(notas, cb.dataset.orden, Number(cb.dataset.valor), saldos, ncSeleccion[cb.value] || null);
+        res[cb.value] = { usadas, total: usadas.reduce((s, u) => s + u.valor, 0), manual: !!ncSeleccion[cb.value], antes };
+    });
+    return res;
+}
+
+// (10-dic) Pinta en cada cuota un botón de notas en su propia columna (la fila
+// no crece: alto fijo de 52px) y el valor neto; devuelve el total descontado.
+//   · Cuota marcada con notas: «−$40.000 · 2 notas (Automático)» + «Cambiar».
+//   · Cuota sin marcar:        «$X disponibles» + «Usar notas» (la marca y abre).
+function ncPintarNuevo() {
+    const calc = ncCalcularNuevo();
+    let totalNc = 0, hayNotas = false;
+    document.querySelectorAll('.cuota-checkbox').forEach(cb => {
+        const row   = cb.closest('label');
+        const span  = row?.querySelector('.cuota-picker-nc');
+        const valor = row?.querySelector('.cuota-picker-valor');
+        if (!span || !valor) return;
+        const notas  = ncNotasDe(cb.dataset.proveedor);
+        const cuenta = calc[cb.value];
+        const bruto  = Number(cb.dataset.valor) || 0;
+        if (!notas.length) { span.innerHTML = ''; valor.innerHTML = formatCurrency(bruto); return; }
+        hayNotas = true;
+
+        const clave = escapeHtml(cb.value);
+        if (cb.checked && cuenta) {
+            totalNc += cuenta.total;
+            const lista = cuenta.usadas.map(u => `${u.nota.num_nota_credito} ${formatCurrency(u.valor)}`).join(' · ');
+            const cant  = cuenta.usadas.length;
+            const modo  = cuenta.manual ? 'a mano' : 'automático';
+            span.innerHTML = cuenta.total > 0
+                ? `<button type="button" class="nc-chip aplicada" data-clave="${clave}" title="${escapeHtml(lista)} — clic para ${ncManualPermitido ? 'cambiar' : 'ver'} las notas">
+                       <i class="fas fa-receipt nc-chip-ico"></i>
+                       <span class="nc-chip-txt"><b>−${formatCurrency(cuenta.total)}</b><small>${cant} nota${cant === 1 ? '' : 's'} · ${modo}</small></span>
+                       <span class="nc-chip-accion">${ncManualPermitido ? '<i class="fas fa-pen"></i> Cambiar' : 'Ver'}</span>
+                   </button>`
+                : `<button type="button" class="nc-chip" data-clave="${clave}" title="Las notas del proveedor ya se usaron en otras cuotas marcadas">
+                       <i class="fas fa-receipt nc-chip-ico"></i>
+                       <span class="nc-chip-txt"><b>Sin notas aplicadas</b><small>Saldo usado en otras cuotas</small></span>
+                       <span class="nc-chip-accion">Ver</span>
+                   </button>`;
+            valor.innerHTML = cuenta.total > 0
+                ? `<s>${formatCurrency(bruto)}</s>${formatCurrency(bruto - cuenta.total)}`
+                : formatCurrency(bruto);
+        } else {
+            const saldo = notas.reduce((s, n) => s + (Number(n.val_saldo) || 0), 0);
+            span.innerHTML = `<button type="button" class="nc-chip disponible" data-clave="${clave}" title="El proveedor tiene ${notas.length} nota${notas.length === 1 ? '' : 's'} crédito por aplicar. Clic para marcar la cuota y elegirlas">
+                    <i class="fas fa-receipt nc-chip-ico"></i>
+                    <span class="nc-chip-txt"><b>${formatCurrency(saldo)}</b><small>disponible${notas.length === 1 ? '' : 's'} en ${notas.length} nota${notas.length === 1 ? '' : 's'}</small></span>
+                    <span class="nc-chip-accion"><i class="fas fa-plus"></i> Usar</span>
+                </button>`;
+            valor.innerHTML = formatCurrency(bruto);
+        }
+    });
+    // La columna de notas solo aparece si algún proveedor de la lista tiene notas
+    document.getElementById('cuotas-pendientes-list')?.classList.toggle('con-nc', hayNotas);
+
+    // Lo que se envía: solo las cuotas marcadas con notas elegidas a mano
+    const marcadas = new Set([...document.querySelectorAll('.cuota-checkbox:checked')].map(cb => cb.value));
+    const envio = {};
+    Object.entries(ncSeleccion).forEach(([clave, notas]) => {
+        if (marcadas.has(clave)) envio[clave] = { notas: notas.map(n => ({ id_devolucion: n.id_devolucion, id_conformidad: n.id_conformidad, valor: n.valor })) };
+    });
+    setVal('hid-notas-cuotas', Object.keys(envio).length ? JSON.stringify(envio) : '');
+    return { calc, totalNc };
+}
+
+// ============================================================
+// 9.1 (10-dic) VENTANA «NOTAS CRÉDITO DE LA CUOTA»
+// ------------------------------------------------------------
+// Una sola ventana de tamaño fijo para el nuevo cronograma y para el
+// detalle (antes el editor se abría debajo de la fila y estiraba la lista).
+//   · Resumen: valor de la cuota, notas aplicadas y lo que va al banco.
+//   · Modo: Automático / Elegir a mano (si Parámetros lo permite).
+//   · Lista: 4 notas por página (filas de alto fijo + filas vacías) y el
+//     paginador en el pie.
+// Los cambios son un borrador: en el nuevo cronograma «Aplicar a la cuota»
+// los pasa a ncSeleccion; en el detalle «Guardar notas» los envía al servidor.
+// Cancelar / X los descartan.
+// ============================================================
+const NC_POR_PAGINA = 4;
+
+// m: { origen:'nuevo'|'detalle', clave, d?, notas:[{nota, disponible}], orden, valMax, elegidas, pagina }
+function ncSugeridas(m) {
+    const disp = {}; m.notas.forEach(x => { disp[ncId(x.nota)] = x.disponible; });
+    return ncRepartir(m.notas.map(x => x.nota), m.orden, m.valMax, disp, null)
+        .map(u => ({ id_devolucion: u.nota.id_devolucion, id_conformidad: u.nota.id_conformidad, valor: u.valor }));
+}
+function ncActuales(m)   { return m.elegidas || ncSugeridas(m); }
+function ncValorDe(m, n) { const e = ncActuales(m).find(x => ncId(x) === ncId(n)); return e ? Number(e.valor) || 0 : 0; }
+function ncAplicado(m)   { return ncActuales(m).reduce((s, e) => s + (Number(e.valor) || 0), 0); }
+
+function ncPintarModal() {
+    const m = ncModal;
+    const cont = document.getElementById('nc-modal-editor');
+    if (!m || !cont) return;
+    const manual   = !!m.elegidas;
+    const ordenadas = ncOrdenSugerido(m.notas.map(x => x.nota), m.orden);
+    const paginas  = Math.max(1, Math.ceil(ordenadas.length / NC_POR_PAGINA));
+    m.pagina       = Math.min(Math.max(1, m.pagina || 1), paginas);
+    const ini      = (m.pagina - 1) * NC_POR_PAGINA;
+    const pagina   = ordenadas.slice(ini, ini + NC_POR_PAGINA);
+
+    const filas = pagina.map(n => {
+        const disp   = m.notas.find(x => ncId(x.nota) === ncId(n)).disponible;
+        const v      = ncValorDe(m, n);
+        const propia = String(n.id_ordencompra) === String(m.orden);
+        return `<label class="nc-fila${v > 0 ? ' usada' : ''}${manual ? '' : ' auto'}" data-nota="${ncId(n)}">
+            <input type="checkbox" class="nc-chk" ${v > 0 ? 'checked' : ''} ${manual ? '' : 'disabled'} aria-label="Usar la nota ${escapeHtml(n.num_nota_credito)}">
+            <span class="nc-info"><b>${escapeHtml(n.num_nota_credito)}${propia ? ' <span class="nc-tag">De esta orden</span>' : ''}</b>
+                <small>Devolución DEV-${escapeHtml(n.id_devolucion)} · ${ncFecha(n.fec_resolucion)} · saldo ${formatCurrency(disp)}</small></span>
+            <span class="nc-valor-wrap"><span class="nc-pesos" aria-hidden="true">$</span><input type="text" inputmode="numeric" maxlength="13" class="nc-valor form-input" value="${v > 0 ? formatNumero(v) : ''}" placeholder="0" ${manual && v > 0 ? '' : 'disabled'} aria-label="Valor a aplicar de ${escapeHtml(n.num_nota_credito)}"></span>
+            <span class="nc-queda">${formatCurrency(disp - v)}</span>
+        </label>`;
+    }).join('');
+    const relleno = ordenadas.length ? '<div class="nc-fila nc-relleno" aria-hidden="true"></div>'.repeat(NC_POR_PAGINA - pagina.length) : '';
+
+    const modos = ncManualPermitido
+        ? `<div class="nc-modos" role="radiogroup" aria-label="Cómo descontar las notas">
+               <button type="button" class="nc-modo ${manual ? '' : 'activa'}" data-modo="A" role="radio" aria-checked="${!manual}"><i class="fas fa-wand-magic-sparkles"></i> Automático</button>
+               <button type="button" class="nc-modo ${manual ? 'activa' : ''}" data-modo="M" role="radio" aria-checked="${manual}"><i class="fas fa-hand-pointer"></i> Elegir a mano</button>
+           </div>`
+        : `<span class="nc-modo-fijo"><i class="fas fa-wand-magic-sparkles"></i> Automático</span>`;
+    const ayuda = !ncManualPermitido
+        ? 'La elección manual está desactivada en Parámetros de Tesorería.'
+        : manual
+            ? 'Marque las notas y escriba cuánto aplicar de cada una (máximo su saldo o lo que falte de la cuota).'
+            : 'Se usan primero las notas de la misma orden de compra y luego de la más antigua a la más reciente.';
+
+    cont.innerHTML = `
+        <div class="nc-resumen">
+            <div><span>Valor de la cuota</span><b>${formatCurrency(m.valMax)}</b></div>
+            <div class="nc-res-nc"><span>Notas crédito</span><b class="nc-total">−${formatCurrency(ncAplicado(m))}</b></div>
+            <div class="nc-res-neto"><span>A pagar al banco</span><b class="nc-neto">${formatCurrency(m.valMax - ncAplicado(m))}</b></div>
+        </div>
+        <div class="nc-modo-barra">${modos}<span class="nc-ayuda" title="${escapeHtml(ayuda)}">${escapeHtml(ayuda)}</span></div>
+        <div class="nc-lista">
+            <div class="nc-fila nc-fila-cab"><span></span><span>Nota crédito</span><span class="der">Aplicar</span><span class="der">Le queda</span></div>
+            ${filas || '<p class="nc-vacio"><i class="fas fa-receipt"></i>Este proveedor no tiene notas crédito por aplicar.</p>'}
+            ${relleno}
+        </div>`;
+
+    const slot = document.getElementById('nc-modal-pag');
+    if (slot) slot.innerHTML = htmlPaginadorModal({
+        actual: m.pagina, paginas, ini, cantidad: pagina.length, total: ordenadas.length,
+        nombre: 'notas', attr: 'data-nc-pag', aria: 'Páginas de notas crédito',
+    });
+}
+
+// Solo los textos que cambian al escribir (no se repinta: el cursor sigue en su campo)
+function ncRefrescarTextos() {
+    const m = ncModal, cont = document.getElementById('nc-modal-editor');
+    if (!m || !cont) return;
+    cont.querySelectorAll('.nc-fila[data-nota]').forEach(f => {
+        const x = m.notas.find(y => ncId(y.nota) === f.dataset.nota);
+        const v = ncValorDe(m, x.nota);
+        f.querySelector('.nc-queda').textContent = formatCurrency(x.disponible - v);
+        f.classList.toggle('usada', v > 0);
+    });
+    const ap = ncAplicado(m);
+    const t = cont.querySelector('.nc-total'); if (t) t.textContent = `−${formatCurrency(ap)}`;
+    const n = cont.querySelector('.nc-neto');  if (n) n.textContent = formatCurrency(m.valMax - ap);
+}
+
+function formatNumero(v) { return Number(v || 0).toLocaleString('es-CO', { maximumFractionDigits: 0 }); }
+
+function ncAbrirModal(ctx) {
+    ncModal = { pagina: 1, ...ctx, elegidas: ctx.elegidas ? ctx.elegidas.map(n => ({ ...n })) : null };
+    setText('nc-modal-guardar-txt', ctx.origen === 'detalle' ? 'Guardar notas' : 'Aplicar a la cuota');
+    ncPintarModal();
+    show('modal-nc-cuota');
+}
+function ncCerrarModal() {
+    hide('modal-nc-cuota');
+    ncModal = null;
+}
+function ncModalAbierto() {
+    const m = document.getElementById('modal-nc-cuota');
+    return !!m && !m.classList.contains('hidden');
+}
+
+// ---- Nuevo cronograma: abrir para una cuota (si no está marcada, se marca) ----
+function ncAbrirEditorNuevo(clave) {
+    const cb = document.querySelector(`.cuota-checkbox[value="${CSS.escape(clave)}"]`);
+    if (!cb) return;
+    if (!cb.checked) { cb.checked = true; updateSeleccionCuotas(); }
+    const calc  = ncCalcularNuevo()[clave];
+    const notas = ncNotasDe(cb.dataset.proveedor);
+    // Saldo de cada nota antes de esta cuota (las cuotas de arriba ya usaron parte)
+    const antes = calc ? calc.antes : Object.fromEntries(notas.map(n => [ncId(n), Number(n.val_saldo) || 0]));
+    const row   = cb.closest('label');
+    setText('nc-modal-titulo', `Notas crédito · Factura #${clave.split(':')[0]}, cuota ${clave.split(':')[1]}`);
+    setText('nc-modal-sub', row?.querySelector('.cuota-picker-prov')?.textContent.split(' — ')[0] || 'Elija qué notas del proveedor descontar');
+    ncAbrirModal({
+        origen: 'nuevo', clave,
+        notas: notas.map(n => ({ nota: n, disponible: antes[ncId(n)] ?? 0 })).filter(x => x.disponible > 0),
+        orden: cb.dataset.orden,
+        valMax: Number(cb.dataset.valor) || 0,
+        elegidas: ncSeleccion[clave] || null,
+    });
+}
+
+// ---- Detalle del cronograma: «Notas crédito» de una cuota sin enviar ----
+function abrirCambiarNotas(d) {
+    const aplicadas = (cd.nc || []).filter(a => String(a.id_factura) === String(d.id_factura) && String(a.id_cuota) === String(d.id_cuota));
+    const mapa = {};
+    ncNotasDe(d.id_proveedor).forEach(n => { mapa[ncId(n)] = { nota: n, disponible: Number(n.val_saldo) || 0 }; });
+    aplicadas.forEach(a => {
+        const id = ncId(a);
+        if (!mapa[id]) mapa[id] = { nota: { ...a, id_proveedor: d.id_proveedor }, disponible: 0 };
+        mapa[id].disponible += Number(a.val_aplicado) || 0;     // lo de esta cuota se libera al guardar
+    });
+    const manualActual = aplicadas.length && aplicadas.every(a => a.ind_modo === 'M');
+    setText('nc-modal-titulo', `Notas crédito · Factura #${d.id_factura}, cuota ${d.id_cuota}`);
+    setText('nc-modal-sub', d.nom_tercero || '');
+    ncAbrirModal({
+        origen: 'detalle', clave: `${d.id_factura}:${d.id_cuota}`, d,
+        notas: Object.values(mapa),
+        orden: d.id_ordencompra,
+        valMax: Number(d.val_cuota) || 0,
+        elegidas: manualActual ? aplicadas.map(a => ({ id_devolucion: a.id_devolucion, id_conformidad: a.id_conformidad, valor: Number(a.val_aplicado) })) : null,
+    });
+}
+
+async function ncGuardarModal() {
+    const m = ncModal;
+    if (!m) return;
+    const elegidas = m.elegidas ? m.elegidas.filter(n => Number(n.valor) > 0).map(n => ({ ...n })) : null;
+
+    if (m.origen === 'nuevo') {
+        if (elegidas) ncSeleccion[m.clave] = elegidas; else delete ncSeleccion[m.clave];
+        ncCerrarModal();
+        updateSeleccionCuotas();
+        return;
+    }
+
+    const btn = document.getElementById('nc-modal-guardar');
+    btn.disabled = true;
+    const fd = new FormData();
+    fd.append('btn_cambiar_notas', '1');
+    fd.append('hid_nc_cronograma', m.d.id_cronograma);
+    fd.append('hid_nc_factura', m.d.id_factura);
+    fd.append('hid_nc_cuota', m.d.id_cuota);
+    fd.append('hid_nc_modo', elegidas ? 'M' : 'A');
+    fd.append('hid_nc_notas', JSON.stringify(elegidas || []));
+    try {
+        const r = await fetch(window.location.href, { method: 'POST', body: fd });
+        let res; try { res = JSON.parse(await r.text()); } catch (e) { res = { success: false, message: 'Respuesta inválida del servidor' }; }
+        if (res.success) {
+            showToast(res.message, 'success');
+            ncCerrarModal();
+            recargarAlCerrarDetalle = true;       // cambian los saldos y el total del cronograma
+            openDetailModal(cd.crono);
+        } else {
+            showToast(res.message || 'No se pudieron cambiar las notas', 'error');
+        }
+    } catch (e) {
+        showToast('Error de conexión', 'error');
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+// ---- Eventos de la ventana (una sola vez: leen ncModal) ----
+(function initModalNotas() {
+    const cont = document.getElementById('nc-modal-editor');
+    if (!cont) return;
+
+    cont.addEventListener('click', e => {
+        const modo = e.target.closest('.nc-modo');
+        if (!modo || !ncModal) return;
+        e.preventDefault();
+        ncModal.elegidas = modo.dataset.modo === 'M' ? (ncModal.elegidas || ncSugeridas(ncModal)) : null;
+        ncPintarModal();
+    });
+    cont.addEventListener('change', e => {
+        const m = ncModal;
+        if (!m || !e.target.classList.contains('nc-chk') || !m.elegidas) return;
+        const fila = e.target.closest('.nc-fila');
+        const x = m.notas.find(y => ncId(y.nota) === fila.dataset.nota);
+        m.elegidas = m.elegidas.filter(n => ncId(n) !== fila.dataset.nota);
+        if (e.target.checked) {
+            const libre = Math.max(0, Math.min(x.disponible, m.valMax - ncAplicado(m)));
+            if (libre <= 0) { e.target.checked = false; showToast('Las notas elegidas ya cubren toda la cuota.', 'error'); return; }
+            m.elegidas.push({ id_devolucion: x.nota.id_devolucion, id_conformidad: x.nota.id_conformidad, valor: libre });
+        }
+        ncPintarModal();
+        if (e.target.checked) cont.querySelector(`.nc-fila[data-nota="${CSS.escape(fila.dataset.nota)}"] .nc-valor`)?.select();
+    });
+    cont.addEventListener('input', e => {
+        const m = ncModal;
+        if (!m || !e.target.classList.contains('nc-valor') || !m.elegidas) return;
+        const fila  = e.target.closest('.nc-fila');
+        const x     = m.notas.find(y => ncId(y.nota) === fila.dataset.nota);
+        const otros = m.elegidas.filter(n => ncId(n) !== fila.dataset.nota).reduce((s, n) => s + Number(n.valor), 0);
+        const tope  = Math.max(0, Math.min(x.disponible, m.valMax - otros));
+        let v = parseInt(e.target.value.replace(/\D/g, ''), 10) || 0;
+        if (v > tope) v = tope;
+        e.target.value = v ? formatNumero(v) : '';
+        const elegida = m.elegidas.find(n => ncId(n) === fila.dataset.nota);
+        if (elegida) elegida.valor = v;
+        ncRefrescarTextos();
+    });
+    document.getElementById('nc-modal-pag')?.addEventListener('click', e => {
+        const b = e.target.closest('[data-nc-pag]');
+        if (!b || b.disabled || !ncModal) return;
+        ncModal.pagina = parseInt(b.dataset.ncPag, 10) || 1;
+        ncPintarModal();
+    });
+    document.getElementById('nc-modal-guardar')?.addEventListener('click', ncGuardarModal);
+    document.getElementById('nc-modal-cancelar')?.addEventListener('click', ncCerrarModal);
+    document.getElementById('nc-modal-cerrar-x')?.addEventListener('click', ncCerrarModal);
+})();
+
+// Botón de notas de una cuota del nuevo cronograma. Está dentro del <label>:
+// no debe marcar ni desmarcar la cuota por su cuenta.
+document.addEventListener('click', e => {
+    const btn = e.target.closest('.nc-chip');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ncAbrirEditorNuevo(btn.dataset.clave);
+}, true);
+
+// Botón «Notas crédito» de una cuota en el detalle
+document.addEventListener('click', e => {
+    const b = e.target.closest('.btn-nc-cambiar');
+    if (!b) return;
+    const d = (cd.detalle || []).find(x => String(x.id_factura) === b.dataset.factura && String(x.id_cuota) === b.dataset.cuota);
+    if (d) abrirCambiarNotas(d);
+});

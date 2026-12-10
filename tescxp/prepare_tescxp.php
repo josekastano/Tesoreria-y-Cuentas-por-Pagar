@@ -129,7 +129,8 @@ try {
                  fec_diapago1,
                  fec_diapago2,
                  fec_diapago3,
-                 val_min_reembolso
+                 val_min_reembolso,
+                 ind_nc_manual                              -- (09-dic) elegir notas crédito a mano
            FROM  tab_pmtros_tescxp
           WHERE  ind_borrado = FALSE
           LIMIT  1"
@@ -141,7 +142,8 @@ try {
                  fec_diapago1,
                  fec_diapago2,
                  fec_diapago3,
-                 val_min_reembolso
+                 val_min_reembolso,
+                 ind_nc_manual                              -- (09-dic) elegir notas crédito a mano
            FROM  tab_pmtros_tescxp
           WHERE  id_empresa  = :wid_empresa
             AND  ind_borrado = FALSE"
@@ -839,7 +841,14 @@ try {
                                   WHERE p.id_cronograma = d.id_cronograma
                                     AND p.id_factura    = d.id_factura
                                     AND p.id_cuota      = d.id_cuota
-                                    AND p.estado_pago   = 2))      AS cant_pagadas,
+                                    AND p.estado_pago   = 2)
+                          -- (09-dic) La nota crédito cubrió toda la cuota: quedó pagada sin ir al banco
+                          OR (d.val_a_pagar = 0 AND d.val_nota_credito > 0)) AS cant_pagadas,
+                 (SELECT COUNT(d.id_cronograma)
+                    FROM tab_det_cronopagos d
+                   WHERE d.id_cronograma    = e.id_cronograma
+                     AND d.val_a_pagar      = 0
+                     AND d.val_nota_credito > 0)                   AS cant_pagadas_nc,
                  (SELECT COUNT(d.id_cronograma)
                     FROM tab_det_cronopagos d
                    WHERE d.id_cronograma = e.id_cronograma
@@ -945,6 +954,9 @@ try {
                  d.id_factura,
                  d.id_cuota,
                  d.val_a_pagar,
+                 d.val_nota_credito,                       -- (09-dic) notas crédito descontadas
+                 c.val_cuota,
+                 f.id_ordencompra,
                  c.fec_vencimiento,
                  c.ind_pagada,
                  f.id_proveedor,
@@ -1014,6 +1026,7 @@ try {
                  c.fec_vencimiento,
                  c.val_cuota,
                  f.id_proveedor,
+                 f.id_ordencompra,                         -- (09-dic) prioridad de las notas crédito
                  t.nom_tercero,
                  EXISTS (SELECT 1
                            FROM tab_pagos_cxp p
@@ -1079,6 +1092,72 @@ try {
             CAST(:wcuotas AS JSONB),
             CAST(:wnominas AS JSONB)
         )"
+    );
+
+    // =====================================================================
+    // (09-dic) NOTAS CRÉDITO DEL PROVEEDOR (son de Compras: vw_notas_credito_compro
+    // y tab_aplica_nc_compro; Tesorería solo las lee y usa sus funciones)
+    // =====================================================================
+    // Notas con saldo por aplicar (para sugerir y elegir al programar)
+    $list_notas_credito_por_aplicar = $pdo->prepare(
+        "SELECT  v.id_devolucion,
+                 v.id_conformidad,
+                 v.id_proveedor,
+                 v.id_ordencompra,
+                 v.num_nota_credito,
+                 v.fec_resolucion,
+                 v.val_nota,
+                 v.val_saldo
+           FROM  vw_notas_credito_compro v
+          WHERE  v.val_saldo > 0
+          ORDER  BY v.id_proveedor, v.fec_resolucion, v.id_devolucion, v.id_conformidad"
+    );
+
+    // Notas aplicadas en las cuotas de un cronograma (sin las liberadas)
+    $list_nc_de_cronograma = $pdo->prepare(
+        "SELECT  a.id_factura,
+                 a.id_cuota,
+                 a.id_devolucion,
+                 a.id_conformidad,
+                 v.num_nota_credito,
+                 v.id_ordencompra,
+                 v.fec_resolucion,
+                 v.val_saldo,
+                 a.val_aplicado,
+                 a.ind_modo,
+                 a.ind_estado
+           FROM  tab_aplica_nc_compro a
+           JOIN  vw_notas_credito_compro v ON v.id_devolucion  = a.id_devolucion
+                                          AND v.id_conformidad = a.id_conformidad
+          WHERE  a.id_cronograma = :wid_cronograma
+            AND  a.ind_estado   <> 3
+          ORDER  BY a.id_factura, a.id_cuota, a.id_aplicacion"
+    );
+
+    // Cambiar las notas de una cuota de un cronograma pendiente (fun_cambiar_nc_cronograma)
+    // :wnotas es un arreglo JSON [{"id_devolucion":..,"id_conformidad":..,"valor":..}]
+    $cambiar_nc_cronograma = $pdo->prepare(
+        "SELECT fun_cambiar_nc_cronograma(
+            :wid_cronograma,
+            :wid_factura,
+            :wid_cuota,
+            CAST(:wmodo AS CHAR(1)),
+            CAST(:wnotas AS JSONB)
+        )"
+    );
+
+    // ¿Se pueden elegir las notas a mano? (Parámetros de Tesorería)
+    $get_nc_manual = $pdo->prepare(
+        "SELECT  COALESCE(p.ind_nc_manual, TRUE) AS ind_nc_manual
+           FROM  tab_pmtros_tescxp p
+          WHERE  p.ind_borrado = FALSE
+          ORDER  BY p.id_empresa
+          LIMIT  1"
+    );
+
+    // Cambiar el parámetro (fun_update_nc_manual_tescxp)
+    $upd_nc_manual = $pdo->prepare(
+        "SELECT fun_update_nc_manual_tescxp(:wid_empresa, CAST(:wind_nc_manual AS BOOLEAN))"
     );
 
     // ---- INSERT — fun_insert_det_cronopagos (3 params) ----

@@ -88,6 +88,32 @@ function cronograma_pagado(PDOStatement $get_estado_cronograma, int $id_cronogra
     return $estado === 't' || $estado === true;
 }
 
+// (09-dic) Lee las notas crédito elegidas a mano por cuota. Entrada (JSON):
+//   {"idf:idc": {"notas": [{"id_devolucion": 4, "id_conformidad": 5, "valor": 40000}, ...]}, ...}
+// Devuelve ["idf:idc" => [[...nota...], ...]] o null si algo no tiene el formato.
+// Los saldos y que la nota sea del proveedor los valida la base (fun_aplicar_nc_compro).
+function nc_leer_seleccion(string $json): ?array {
+    $datos = json_decode($json, true);
+    if (!is_array($datos)) return null;
+    $salida = [];
+    foreach ($datos as $clave => $cuota) {
+        if (!preg_match('/^(\d{1,8}:\d{1,2}|x)$/', (string)$clave) || !is_array($cuota) || !isset($cuota['notas']) || !is_array($cuota['notas'])) return null;
+        $notas = [];
+        foreach ($cuota['notas'] as $n) {
+            if (!is_array($n)) return null;
+            $dev  = (string)($n['id_devolucion']  ?? '');
+            $conf = (string)($n['id_conformidad'] ?? '');
+            $val  = (string)($n['valor']          ?? '');
+            if (!preg_match('/^\d{1,6}$/', $dev) || !preg_match('/^\d{1,8}$/', $conf) || !preg_match('/^\d{1,11}$/', $val)) return null;
+            if ((int)$val > 0) {
+                $notas[] = ['id_devolucion' => (int)$dev, 'id_conformidad' => (int)$conf, 'valor' => (int)$val];
+            }
+        }
+        $salida[(string)$clave] = $notas;
+    }
+    return $salida;
+}
+
 // ============================================================
 // MANEJO DE PETICIONES POST (SIEMPRE RESPONDEN CON JSON)
 // ============================================================
@@ -161,8 +187,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $disponibles = $list_cxp_nomina_por_programar->fetchAll(PDO::FETCH_ASSOC);
             }
 
+            // (09-dic) Notas crédito aplicadas en las cuotas del cronograma
+            $list_nc_de_cronograma->execute([':wid_cronograma' => $id_cronograma]);
+
             $respuesta['success']             = true;
             $respuesta['detalle']             = $detalle;
+            $respuesta['notas_credito']       = $list_nc_de_cronograma->fetchAll(PDO::FETCH_ASSOC);
             $respuesta['nominas']             = $nominas;
             $respuesta['nominas_disponibles'] = $disponibles;
             echo json_encode($respuesta);
@@ -228,6 +258,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $nominas_seleccionadas = array_values(array_unique($nominas_seleccionadas));
 
+            // (09-dic) Notas crédito elegidas a mano por cuota:
+            // {"idf:idc": {"modo":"M","notas":[{"id_devolucion":..,"id_conformidad":..,"valor":..}]}}
+            // Las cuotas que no aparecen van con la sugerencia automática (la calcula la base).
+            $notas_cuotas = [];
+            $notas_raw    = $_POST['hid_notas_cuotas'] ?? '';
+            if (is_string($notas_raw) && $notas_raw !== '' && !isset($errores['err-new-cuotas'])) {
+                $notas_cuotas = nc_leer_seleccion($notas_raw);
+                if ($notas_cuotas === null) {
+                    $errores['err-new-cuotas'] = 'Las notas crédito elegidas no son válidas. Vuelva a elegirlas.';
+                    $notas_cuotas = [];
+                }
+            }
+
             if (empty($cuotas_seleccionadas) && empty($nominas_seleccionadas) && !isset($errores['err-new-cuotas'])) {
                 $errores['err-new-cuotas'] = 'Seleccione al menos una cuota o una nómina para el cronograma.';
             }
@@ -246,7 +289,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':wnom_cronograma'   => $nom_cronograma,
                 ':wfec_programacion' => $fec_programacion,
                 ':wcuotas'           => json_encode(array_map(
-                    fn($c) => ['id_factura' => $c[0], 'id_cuota' => $c[1]],
+                    function ($c) use ($notas_cuotas) {
+                        $cuota = ['id_factura' => $c[0], 'id_cuota' => $c[1]];
+                        $clave = $c[0] . ':' . $c[1];
+                        if (isset($notas_cuotas[$clave])) {        // (09-dic) notas elegidas a mano
+                            $cuota['modo']  = 'M';
+                            $cuota['notas'] = $notas_cuotas[$clave];
+                        }
+                        return $cuota;
+                    },
                     $cuotas_seleccionadas
                 )),
                 ':wnominas'          => json_encode(array_map(
@@ -261,6 +312,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($nominas_seleccionadas) $partes[] = count($nominas_seleccionadas) . ' nómina(s)';
             $respuesta['success'] = true;
             $respuesta['message'] = 'Cronograma creado correctamente con ' . implode(' y ', $partes) . '.';
+            echo json_encode($respuesta);
+            exit;
+        }
+
+        // ---------- (09-dic) CAMBIAR LAS NOTAS CRÉDITO DE UNA CUOTA ----------
+        if (isset($_POST['btn_cambiar_notas'])) {
+            $id_cronograma = (int)($_POST['hid_nc_cronograma'] ?? 0);
+            $id_factura    = (int)($_POST['hid_nc_factura']    ?? 0);
+            $id_cuota      = (int)($_POST['hid_nc_cuota']      ?? 0);
+            $modo          = ($_POST['hid_nc_modo'] ?? 'A') === 'M' ? 'M' : 'A';
+            if ($id_cronograma <= 0 || $id_factura <= 0 || $id_cuota <= 0) {
+                throw new Exception('La cuota no es válida. Recargue la página.');
+            }
+            $notas = [];
+            if ($modo === 'M') {
+                $sel = nc_leer_seleccion(json_encode(['x' => ['notas' => json_decode((string)($_POST['hid_nc_notas'] ?? '[]'), true)]]));
+                if ($sel === null) {
+                    throw new Exception('Las notas crédito elegidas no son válidas. Vuelva a elegirlas.');
+                }
+                $notas = $sel['x'] ?? [];
+            }
+            $pdo->beginTransaction();
+            $cambiar_nc_cronograma->execute([
+                ':wid_cronograma' => $id_cronograma,
+                ':wid_factura'    => $id_factura,
+                ':wid_cuota'      => $id_cuota,
+                ':wmodo'          => $modo,
+                ':wnotas'         => json_encode($notas),
+            ]);
+            $total = (float)$cambiar_nc_cronograma->fetchColumn();
+            $pdo->commit();
+            $respuesta['success'] = true;
+            $respuesta['message'] = $total > 0
+                ? 'Notas crédito actualizadas: se descuentan $' . number_format($total, 0, ',', '.') . ' de la cuota.'
+                : 'La cuota quedó sin notas crédito.';
             echo json_encode($respuesta);
             exit;
         }
@@ -440,6 +526,13 @@ $cronogramas = $list_enc_cronopagos->fetchAll(PDO::FETCH_ASSOC);
 $list_cuotas_pendientes->execute();
 $cuotas_pendientes = $list_cuotas_pendientes->fetchAll(PDO::FETCH_ASSOC);
 
+// (09-dic) Notas crédito por aplicar (de Compras) y si se pueden elegir a mano
+$list_notas_credito_por_aplicar->execute();
+$notas_credito = $list_notas_credito_por_aplicar->fetchAll(PDO::FETCH_ASSOC);
+$get_nc_manual->execute();
+$fila_nc   = $get_nc_manual->fetch(PDO::FETCH_ASSOC);   // fetch y no fetchColumn: PDO devuelve FALSE si el parámetro está apagado
+$nc_manual = ($fila_nc === false) ? true : !in_array($fila_nc['ind_nc_manual'], [false, 'f', 'false', 0, '0'], true);   // sin parámetros: se permite
+
 // (cxp-nomina 30-nov) Nóminas recibidas de Gestión Humana que aún no están en un cronograma
 $list_cxp_nomina_por_programar->execute();
 $nominas_por_programar = $list_cxp_nomina_por_programar->fetchAll(PDO::FETCH_ASSOC);
@@ -610,6 +703,10 @@ const cronogramasData    = <?= json_encode(array_values($cronogramas), JSON_HEX_
 const diasPagoPermitidos = <?= json_encode($dias_pago) ?>;
 // Festivos activos: { 'YYYY-MM-DD': 'Nombre del festivo' }
 const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+// (09-dic) Notas crédito de los proveedores con saldo por aplicar (Compras) y
+// si Parámetros de Tesorería deja elegirlas a mano
+const notasCreditoData   = <?= json_encode(array_values($notas_credito), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+const ncManualPermitido  = <?= json_encode((bool)$nc_manual) ?>;
 </script>
 
 <!-- MODAL: CRONOGRAMAS DE UN DÍA -->
@@ -643,6 +740,7 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
                 <input type="hidden" name="btn_nuevo" value="1">
                 <input type="hidden" name="hid_cuotas_seleccionadas" id="hid-cuotas-seleccionadas" value="">
                 <input type="hidden" name="hid_nominas_seleccionadas" id="hid-nominas-seleccionadas" value="">
+                <input type="hidden" name="hid_notas_cuotas" id="hid-notas-cuotas" value="">
                 <div class="form-grid">
                     <div class="form-field">
                         <label class="form-label">Nombre del Cronograma <span class="required">*</span></label>
@@ -681,8 +779,9 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
                         <span class="picker-tab-cnt" id="picker-cnt-nominas">0 de <?= count($nominas_por_programar) ?></span>
                     </button>
                     <div class="cuota-picker-total">
-                        <span>Total seleccionado</span>
+                        <span>Total a pagar</span>
                         <strong id="crono-total-seleccionado">$0</strong>
+                        <small id="crono-total-nc" class="cuota-picker-total-nc" hidden></small>
                     </div>
                 </div>
                 <span class="field-error" id="err-new-cuotas"></span>
@@ -709,6 +808,7 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
                             <div class="cuota-picker-row cuota-picker-cab">
                                 <input type="checkbox" class="picker-todas" data-picker="cuotas" title="Seleccionar todas las que coinciden con el filtro" aria-label="Seleccionar todas las cuotas que coinciden con el filtro">
                                 <span>Cuota</span>
+                                <span class="cuota-picker-cab-nc">Notas crédito</span>
                                 <span class="der">Valor</span>
                             </div>
                             <?php foreach ($cuotas_pendientes as $cu):
@@ -719,7 +819,9 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
                                 <input type="checkbox" class="cuota-checkbox"
                                        value="<?= htmlspecialchars($clave) ?>"
                                        data-valor="<?= htmlspecialchars($cu['val_cuota']) ?>"
-                                       data-vence="<?= htmlspecialchars($cu['fec_vencimiento']) ?>">
+                                       data-vence="<?= htmlspecialchars($cu['fec_vencimiento']) ?>"
+                                       data-proveedor="<?= htmlspecialchars($cu['id_proveedor']) ?>"
+                                       data-orden="<?= htmlspecialchars($cu['id_ordencompra']) ?>">
                                 <div class="cuota-picker-info">
                                     <span class="cuota-picker-prov" title="<?= htmlspecialchars($cu['nom_tercero']) ?> — Factura #<?= htmlspecialchars($cu['id_factura']) ?>, Cuota <?= htmlspecialchars($cu['id_cuota']) ?>"><?= htmlspecialchars($cu['nom_tercero']) ?> — Factura #<?= htmlspecialchars($cu['id_factura']) ?>, Cuota <?= htmlspecialchars($cu['id_cuota']) ?></span>
                                     <span class="cuota-picker-sub">
@@ -728,6 +830,9 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
                                         <?php if ($rechazada): ?><span class="tag-reintento" title="El banco rechazó esta cuota en un cronograma anterior">Rechazada antes</span><?php endif; ?>
                                     </span>
                                 </div>
+                                <!-- (10-dic) Notas crédito del proveedor: columna propia de ancho fijo, la fila no crece.
+                                     Lo pinta el JS (ncPintarNuevo) con un botón que abre «Notas crédito de la cuota». -->
+                                <span class="cuota-picker-nc"></span>
                                 <span class="cuota-picker-valor">$<?= number_format((float)$cu['val_cuota'], 0, ',', '.') ?></span>
                             </label>
                             <?php endforeach; ?>
@@ -868,6 +973,30 @@ const festivosMap        = <?= json_encode((object)$festivos_map, JSON_HEX_TAG |
         <div class="modal-footer">
             <div class="cxpn-emp-pag-slot" id="cd-pag-slot"></div>
             <button type="button" class="btn btn-secondary" id="close-detail-btn">Cerrar</button>
+        </div>
+    </div>
+</div>
+
+<!-- (09-dic) MODAL: NOTAS CRÉDITO DE UNA CUOTA.
+     (10-dic) Lo usan el nuevo cronograma y el detalle. Tamaño fijo (720px):
+     resumen de la cuota, modo y lista de 4 notas por página con el paginador
+     en el pie. Después del nuevo y del detalle para quedar encima.
+     Lo llena cronopagos.js (ncAbrirModal). -->
+<div id="modal-nc-cuota" class="modal-overlay hidden">
+    <div class="modal-box nc-modal-box">
+        <div class="modal-header">
+            <div><h3 id="nc-modal-titulo">Notas crédito de la cuota</h3><p id="nc-modal-sub">Elija qué notas del proveedor descontar y cuánto de cada una</p></div>
+            <button type="button" class="modal-close" id="nc-modal-cerrar-x" aria-label="Cerrar"><i class="fas fa-times"></i></button>
+        </div>
+        <div class="modal-body">
+            <div id="nc-modal-editor"></div>
+        </div>
+        <div class="modal-footer">
+            <div class="cxpn-emp-pag-slot" id="nc-modal-pag"></div>
+            <div class="picker-footer-btns">
+                <button type="button" class="btn btn-secondary" id="nc-modal-cancelar">Cancelar</button>
+                <button type="button" class="btn btn-primary" id="nc-modal-guardar"><i class="fas fa-check"></i> <span id="nc-modal-guardar-txt">Aplicar a la cuota</span></button>
+            </div>
         </div>
     </div>
 </div>

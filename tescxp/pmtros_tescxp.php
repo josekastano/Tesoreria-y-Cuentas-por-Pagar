@@ -172,6 +172,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $fec_diapago3       = (int)($_POST['sel_diapago3']         ?? 0);
             $val_min_reembolso  = (float)($_POST['txt_min_reembolso']  ?? 0);
             $existe             = ($_POST['hid_existe']                ?? '0') === '1';
+            // (09-dic) Notas crédito de Compras: permitir elegirlas a mano en el cronograma
+            $ind_nc_manual      = ($_POST['hid_nc_manual']             ?? '1') === '1';
 
             $errores = [];
 
@@ -219,6 +221,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $respuesta['message'] = 'Parámetros guardados correctamente.';
             }
 
+            $upd_nc_manual->execute([
+                ':wid_empresa'    => $id_empresa_fijo,
+                ':wind_nc_manual' => $ind_nc_manual ? 'true' : 'false',
+            ]);
+
             $respuesta['success'] = true;
             echo json_encode($respuesta);
             exit;
@@ -257,6 +264,8 @@ $dias_nombres = $dias_definidos
     : 'Sin definir';
 
 $min_reembolso_val = (float)($pmtros['val_min_reembolso'] ?? 0);
+// (09-dic) Si el parámetro aún no existe se permite elegir notas a mano
+$nc_manual_val = !$existe_pmtros || !isset($pmtros['ind_nc_manual']) || in_array($pmtros['ind_nc_manual'], [true, 't', 'true', 1, '1'], true);
 
 // (01-dic) Festivos de hoy en adelante (próximos 6 meses), para la vista previa
 // de las próximas fechas de pago. Es la misma regla de Cronograma de pagos:
@@ -497,6 +506,19 @@ ob_start();
                             </div>
                             <span class="field-error" id="err-min-reembolso"></span>
                             <p class="field-hint">Monto a partir del cual se habilita la creación de una nueva caja menor.</p>
+                        </div>
+
+                        <!-- (09-dic) Notas crédito del proveedor (las crea Compras en Devoluciones) -->
+                        <div class="pmt-fg">
+                            <span class="pmt-fl">Notas crédito del proveedor</span>
+                            <label class="pmt-opcion" for="chk-nc-manual">
+                                <input type="checkbox" id="chk-nc-manual" <?= $nc_manual_val ? 'checked' : '' ?>>
+                                <span>
+                                    <b>Permitir elegir notas crédito manualmente</b>
+                                    <small>Siempre se aplican solas al programar una cuota (primero las de la misma orden y luego las más antiguas). Si lo activa, en el cronograma se puede pulsar «Elegir notas» para escoger cuáles y cuánto descontar.</small>
+                                </span>
+                            </label>
+                            <input type="hidden" id="nc-manual-val" name="hid_nc_manual" value="<?= $nc_manual_val ? '1' : '0' ?>">
                         </div>
 
                         <span class="field-error" id="err-id-empresa"></span>

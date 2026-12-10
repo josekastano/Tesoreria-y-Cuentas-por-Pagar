@@ -734,9 +734,15 @@ LANGUAGE PLPGSQL;
 --------------------------------------------------------------------------------------------------------------------------------------
 -- FUNCIÓN DE INSERT DE DETALLE DE CRONOGRAMA DE PAGOS
 --------------------------------------------------------------------------------------------------------------------------------------
+-- (09-dic) Dos parámetros nuevos, con valor por defecto: wmodo y wnotas (notas
+-- crédito del proveedor, de Compras). CREATE OR REPLACE no reemplaza si cambian
+-- los parámetros: se borra la firma anterior de 3.
+DROP FUNCTION IF EXISTS fun_insert_det_cronopagos(DECIMAL, DECIMAL, DECIMAL);
 CREATE OR REPLACE FUNCTION fun_insert_det_cronopagos (wid_cronograma      tab_det_cronopagos.id_cronograma%TYPE,
                                                       wid_factura         tab_det_cronopagos.id_factura%TYPE,
-                                                      wid_cuota           tab_det_cronopagos.id_cuota%TYPE) RETURNS BOOLEAN AS
+                                                      wid_cuota           tab_det_cronopagos.id_cuota%TYPE,
+                                                      wmodo               CHAR(1) DEFAULT 'A',
+                                                      wnotas              JSONB   DEFAULT NULL) RETURNS BOOLEAN AS
 $BODY$
 BEGIN
 
@@ -795,6 +801,9 @@ BEGIN
 -- SI TODO VA BIEN, SE INSERTA EN tab_det_cronopagos
     INSERT INTO tab_det_cronopagos (id_cronograma, id_factura, id_cuota)
     VALUES (wid_cronograma, wid_factura, wid_cuota);
+
+-- (09-dic) NOTAS CRÉDITO DEL PROVEEDOR: se descuentan de la cuota
+    PERFORM fun_aplicar_nc_cuota_tescxp(wid_cronograma, wid_factura, wid_cuota, wmodo, wnotas);
 
     RETURN TRUE;
 
@@ -1109,16 +1118,17 @@ BEGIN
         RAISE EXCEPTION 'La cuota % de la factura % no está programada en el cronograma %.', wid_cuota, wid_factura, wid_cronograma;
     END IF;
 
--- VALOR A PAGAR: se copia el valor de la cuota de la factura
--- (tab_cuotasxfactura.val_cuota). Queda guardado en la línea como historial
--- de lo que se envió al banco, aunque después cambie la factura.
-    SELECT val_cuota INTO wval_a_pagar
-      FROM tab_cuotasxfactura
-     WHERE id_factura = wid_factura
-       AND id_cuota   = wid_cuota;
+-- VALOR A PAGAR: (09-dic) el de la línea del cronograma = cuota menos las notas
+-- crédito descontadas. Queda guardado en la línea como historial de lo que se
+-- envió al banco, aunque después cambie la factura.
+    SELECT val_a_pagar INTO wval_a_pagar
+      FROM tab_det_cronopagos
+     WHERE id_cronograma = wid_cronograma
+       AND id_factura    = wid_factura
+       AND id_cuota      = wid_cuota;
 
     IF wval_a_pagar IS NULL OR wval_a_pagar <= 0 THEN
-        RAISE EXCEPTION 'La cuota % de la factura % no tiene valor a pagar.', wid_cuota, wid_factura;
+        RAISE EXCEPTION 'La cuota % de la factura % no tiene valor a pagar (las notas crédito cubrieron toda la cuota).', wid_cuota, wid_factura;
     END IF;
 
 -- VALIDAR QUE LA CUOTA NO ESTÉ YA PAGADA
@@ -1429,7 +1439,7 @@ BEGIN
     WHERE  id_factura = wid_factura
       AND  id_cuota   = wid_cuota
       AND  ind_pagada = FALSE;
-
+    PERFORM fun_pagar_nc_compro(wid_cronograma, wid_factura, wid_cuota);   -- (09-dic) sus notas crédito quedan pagadas
     PERFORM fun_cerrar_cronograma_procesado(wid_cronograma);
 END;
 $BODY$
@@ -1562,9 +1572,10 @@ BEGIN
     IF westado_pago = 2 THEN
         PERFORM fun_aplicar_pago_aprobado(wid_factura, wid_cuota, wid_cronograma);
     ELSIF westado_pago = 3 THEN
+        -- (09-dic) Las notas crédito de la cuota vuelven a quedar por aplicar
+        PERFORM fun_liberar_nc_compro(wid_cronograma, wid_factura, wid_cuota, COALESCE(fun_usuario_erp(), 'SISTEMA'), 'El banco rechazó el pago');
         PERFORM fun_cerrar_cronograma_procesado(wid_cronograma);
     END IF;
-
     RETURN TRUE;
 
 EXCEPTION
@@ -3009,7 +3020,9 @@ BEGIN
         FOR wcuota IN SELECT e.value FROM jsonb_array_elements(wcuotas) AS e LOOP
             PERFORM fun_insert_det_cronopagos(wid_cronograma,
                                               (wcuota->>'id_factura')::DECIMAL,
-                                              (wcuota->>'id_cuota')::DECIMAL);
+                                              (wcuota->>'id_cuota')::DECIMAL,
+                                              COALESCE(NULLIF(wcuota->>'modo', ''), 'A')::CHAR(1),   -- (09-dic) notas crédito
+                                              wcuota->'notas');
         END LOOP;
     END IF;
 
@@ -3020,6 +3033,8 @@ BEGIN
         END LOOP;
     END IF;
 
+    -- (09-dic) Si todas sus cuotas quedaron pagadas con notas crédito, el cronograma se cierra
+    PERFORM fun_cerrar_cronograma_procesado(wid_cronograma);
     RETURN wid_cronograma;
 END;
 $BODY$
@@ -3872,4 +3887,150 @@ EXCEPTION
         RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
 END;
 $$
+LANGUAGE PLPGSQL;
+
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- (09-dic) NOTAS CRÉDITO DEL PROVEEDOR EN EL CRONOGRAMA DE PAGOS
+-- Las notas crédito son de Compras (vw_notas_credito_compro / tab_aplica_nc_compro):
+-- Tesorería no escribe en sus tablas, usa fun_aplicar_nc_compro, fun_liberar_nc_compro
+-- y fun_pagar_nc_compro (compro/scripts/functions/fun_notas_credito_compro.sql).
+--   · Al programar una cuota se descuentan sus notas: automático (primero las de la
+--     misma orden de compra, luego de la más antigua a la más reciente) o a mano
+--     (cuáles y cuánto de cada una), si tab_pmtros_tescxp.ind_nc_manual lo permite.
+--   · val_a_pagar de la línea = cuota - notas; el archivo plano sale con ese valor.
+--   · Si las notas cubren toda la cuota, la cuota queda pagada sin ir al banco.
+--   · Si el banco rechaza, se quita la cuota o se borra el cronograma, se liberan.
+--   · La deuda del proveedor baja al pagarse la cuota, por el valor completo de la
+--     cuota (trg_actualizar_saldo_proveedor, sin cambios).
+--------------------------------------------------------------------------------------------------------------------------------------
+
+-- Descuenta las notas de una cuota ya insertada en el cronograma y deja el neto.
+-- Uso interno (fun_insert_det_cronopagos y fun_cambiar_nc_cronograma).
+CREATE OR REPLACE FUNCTION fun_aplicar_nc_cuota_tescxp (wid_cronograma  tab_det_cronopagos.id_cronograma%TYPE,
+                                                        wid_factura     tab_det_cronopagos.id_factura%TYPE,
+                                                        wid_cuota       tab_det_cronopagos.id_cuota%TYPE,
+                                                        wmodo           CHAR(1),
+                                                        wnotas          JSONB) RETURNS DECIMAL AS
+$BODY$
+DECLARE wval_cuota       tab_cuotasxfactura.val_cuota%TYPE;
+        wid_proveedor    tab_cuentasxpagar.id_proveedor%TYPE;
+        wid_ordencompra  tab_cuentasxpagar.id_ordencompra%TYPE;
+        wval_nota        tab_det_cronopagos.val_nota_credito%TYPE;
+        wmanual          tab_pmtros_tescxp.ind_nc_manual%TYPE;
+BEGIN
+    wmodo := COALESCE(NULLIF(UPPER(TRIM(wmodo)), ''), 'A');
+    IF wmodo NOT IN ('A', 'M') THEN
+        RAISE EXCEPTION 'El modo de las notas crédito no es válido (A automático o M manual).';
+    END IF;
+
+-- ELECCIÓN MANUAL: solo si Parámetros de Tesorería la permite
+    IF wmodo = 'M' THEN
+        SELECT p.ind_nc_manual INTO wmanual
+          FROM tab_pmtros_tescxp p
+         WHERE p.ind_borrado = FALSE
+         ORDER BY p.id_empresa
+         LIMIT 1;
+        IF COALESCE(wmanual, TRUE) = FALSE THEN
+            RAISE EXCEPTION 'La elección manual de notas crédito está desactivada en Parámetros de Tesorería: use la sugerencia automática.';
+        END IF;
+    END IF;
+
+    SELECT c.val_cuota, f.id_proveedor, f.id_ordencompra
+      INTO wval_cuota, wid_proveedor, wid_ordencompra
+      FROM tab_cuotasxfactura c
+      JOIN tab_cuentasxpagar  f ON f.id_factura = c.id_factura
+     WHERE c.id_factura = wid_factura
+       AND c.id_cuota   = wid_cuota;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'La cuota % de la factura % no existe.', wid_cuota, wid_factura;
+    END IF;
+
+    wval_nota := fun_aplicar_nc_compro(wid_proveedor, wid_ordencompra, wid_cronograma, wid_factura, wid_cuota,
+                                       wval_cuota, wmodo, COALESCE(wnotas, '[]'::JSONB), COALESCE(fun_usuario_erp(), 'SISTEMA'));
+
+-- NETO DE LA LÍNEA (trg_calcular_total_cronograma recalcula el total del cronograma)
+    UPDATE tab_det_cronopagos
+    SET    val_nota_credito = wval_nota,
+           val_a_pagar      = wval_cuota - wval_nota
+    WHERE  id_cronograma = wid_cronograma
+      AND  id_factura    = wid_factura
+      AND  id_cuota      = wid_cuota;
+
+-- LAS NOTAS CUBRIERON TODA LA CUOTA: queda pagada sin ir al banco
+-- (trg_actualizar_saldo_factura y trg_actualizar_saldo_proveedor bajan saldo y deuda)
+    IF wval_nota > 0 AND wval_nota >= wval_cuota THEN
+        UPDATE tab_cuotasxfactura
+        SET    ind_pagada = TRUE
+        WHERE  id_factura = wid_factura
+          AND  id_cuota   = wid_cuota
+          AND  ind_pagada = FALSE;
+        PERFORM fun_pagar_nc_compro(wid_cronograma, wid_factura, wid_cuota);
+    END IF;
+
+    RETURN wval_nota;
+END;
+$BODY$
+LANGUAGE PLPGSQL;
+
+
+-- Cambia (o quita) las notas crédito de una cuota de un cronograma pendiente.
+-- Solo mientras la cuota no esté en un archivo plano ni pagada.
+-- wmodo 'A' = volver a la sugerencia automática; 'M' con wnotas = las elegidas
+-- (lista vacía = sin notas). Devuelve el total de notas que quedó aplicado.
+CREATE OR REPLACE FUNCTION fun_cambiar_nc_cronograma (wid_cronograma  tab_det_cronopagos.id_cronograma%TYPE,
+                                                      wid_factura     tab_det_cronopagos.id_factura%TYPE,
+                                                      wid_cuota       tab_det_cronopagos.id_cuota%TYPE,
+                                                      wmodo           CHAR(1),
+                                                      wnotas          JSONB) RETURNS DECIMAL AS
+$BODY$
+DECLARE wval_cuota   tab_cuotasxfactura.val_cuota%TYPE;
+        wind_pagada  tab_cuotasxfactura.ind_pagada%TYPE;
+        wtotal       tab_det_cronopagos.val_nota_credito%TYPE;
+BEGIN
+    IF wid_cronograma IS NULL OR wid_factura IS NULL OR wid_cuota IS NULL THEN
+        RAISE EXCEPTION 'El cronograma, la factura y la cuota son obligatorios.';
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM tab_enc_cronopagos
+                    WHERE id_cronograma = wid_cronograma AND ind_borrado = FALSE AND ind_estado = FALSE) THEN
+        RAISE EXCEPTION 'El cronograma % no existe, fue eliminado o ya está pagado.', wid_cronograma;
+    END IF;
+
+    PERFORM 1 FROM tab_det_cronopagos
+     WHERE id_cronograma = wid_cronograma AND id_factura = wid_factura AND id_cuota = wid_cuota
+       FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'La cuota % de la factura % no está en el cronograma %.', wid_cuota, wid_factura, wid_cronograma;
+    END IF;
+
+    SELECT val_cuota, ind_pagada INTO wval_cuota, wind_pagada
+      FROM tab_cuotasxfactura
+     WHERE id_factura = wid_factura AND id_cuota = wid_cuota;
+    IF wind_pagada THEN
+        RAISE EXCEPTION 'La cuota % de la factura % ya está pagada: sus notas crédito no se pueden cambiar.', wid_cuota, wid_factura;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM tab_det_archivo_plano
+                WHERE id_cronograma = wid_cronograma AND id_factura = wid_factura AND id_cuota = wid_cuota) THEN
+        RAISE EXCEPTION 'La cuota % de la factura % ya está en un archivo plano: sus notas crédito no se pueden cambiar.', wid_cuota, wid_factura;
+    END IF;
+
+-- SE LIBERAN LAS NOTAS ACTUALES Y SE APLICAN LAS NUEVAS
+    PERFORM fun_liberar_nc_compro(wid_cronograma, wid_factura, wid_cuota, COALESCE(fun_usuario_erp(), 'SISTEMA'), 'Se cambiaron las notas de la cuota');
+    UPDATE tab_det_cronopagos
+    SET    val_nota_credito = 0,
+           val_a_pagar      = wval_cuota
+    WHERE  id_cronograma = wid_cronograma AND id_factura = wid_factura AND id_cuota = wid_cuota;
+
+    wtotal := fun_aplicar_nc_cuota_tescxp(wid_cronograma, wid_factura, wid_cuota, wmodo, wnotas);
+
+    PERFORM fun_cerrar_cronograma_procesado(wid_cronograma);
+    RETURN wtotal;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, SQLERRM);
+END;
+$BODY$
 LANGUAGE PLPGSQL;

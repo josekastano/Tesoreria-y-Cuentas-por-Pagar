@@ -362,6 +362,18 @@
 
 #cuotas-hint:empty { display: none; }
 
+/* (10-dic) La ayuda del número de cuotas también muestra su error (en rojo, en
+   la misma línea): una sola línea de alto fijo, así el modal no cambia de tamaño */
+#new-factura-form #cuotas-hint {
+    height: 16px; line-height: 16px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    transition: color .15s;
+}
+#new-factura-form #cuotas-hint.con-error { color: var(--erp-danger-ink); font-weight: 600; }
+#new-factura-form #cuotas-hint.con-error i { font-size: 10.5px; margin-right: 2px; }
+#new-factura-form #new-num-cuotas.input-error { border-color: var(--erp-danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--erp-danger) 12%, transparent); }
+#new-factura-form #err-new-cuotas { display: none; }   /* su mensaje va en #cuotas-hint */
+
 @media (max-width: 768px) {
     .pago-modalidad { flex-wrap: wrap; }
     .pago-modalidad-badge { margin-left: 48px; }
@@ -599,17 +611,20 @@
     gap: 6px 12px;
     margin-bottom: 10px;
 }
-:is(#modal-detail, #modal-cxpn-detail) .detail-item { box-sizing: border-box; height: 50px; padding: 6px 12px; gap: 1px; }
+:is(#modal-detail, #modal-cxpn-detail) .detail-item { box-sizing: border-box; height: 56px; padding: 6px 12px; gap: 2px; }   /* (10-dic) 50 → 56px: los óvalos (Origen, Estado) caben completos */
 :is(#modal-detail, #modal-cxpn-detail) .detail-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :is(#modal-detail, #modal-cxpn-detail) .detail-value {
-    display: block; height: 24px; line-height: 24px;
+    display: block; height: 28px; line-height: 28px;   /* (10-dic) 24 → 28px: el óvalo mide ~24px y se cortaba abajo */
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal;
 }
 :is(#modal-detail, #modal-cxpn-detail) .detail-value .badge { vertical-align: middle; line-height: 1.4; }
 :is(#modal-detail, #modal-cxpn-detail) .detail-value .oc-tag { vertical-align: middle; line-height: 1.4; }
+/* (10-dic) Con óvalo (Origen, Estado): centrado vertical exacto en su línea de 28px */
+:is(#modal-detail, #modal-cxpn-detail) .detail-value:has(> .badge) { display: flex; align-items: center; min-width: 0; }
+:is(#modal-detail, #modal-cxpn-detail) .detail-value > .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 /* Doble ancho: proveedor (fila 1) y archivo plano (fila 3, lleva insignia) */
 :is(#modal-detail, #modal-cxpn-detail) .detail-grid .cxp-dato-ancho { grid-column: span 2; }
-:is(#modal-detail, #modal-cxpn-detail) .detail-value .cxp-dato-linea { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; height: 24px; min-width: 0; }
+:is(#modal-detail, #modal-cxpn-detail) .detail-value .cxp-dato-linea { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; height: 28px; min-width: 0; }
 :is(#modal-detail, #modal-cxpn-detail) .detail-value .cxp-dato-corta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(#modal-detail, #modal-cxpn-detail) .detail-value .cxp-dato-linea .badge { flex-shrink: 0; }
 :is(#modal-detail, #modal-cxpn-detail) .cxp-dato-mas {
@@ -669,7 +684,7 @@
     :is(#modal-detail, #modal-cxpn-detail) .config-hint { height: auto; padding: 8px 12px; white-space: normal; }
     .cxp-lista-fija { height: auto; min-height: 180px; }
     /* En celular la ventana se desplaza de todos modos: las tarjetas crecen si hace falta */
-    :is(#modal-detail, #modal-cxpn-detail) .detail-item { height: auto; min-height: 50px; }
+    :is(#modal-detail, #modal-cxpn-detail) .detail-item { height: auto; min-height: 56px; }
     :is(#modal-detail, #modal-cxpn-detail) .detail-value { height: auto; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
     /* En celular cada cuota es una tarjeta: número y valor arriba, el resto debajo con su etiqueta */
     .erp-modal .cxp-cuota-cab { display: none; }

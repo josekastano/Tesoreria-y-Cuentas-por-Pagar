@@ -659,3 +659,14 @@
   #mod-pmtros-tescxp .pmt-tabs { margin-left: 0; flex-basis: 100%; }
   #mod-pmtros-tescxp .pmt-tab { flex: 1 1 0; justify-content: center; padding: 7px 10px; }
 }
+
+/* (09-dic) Opción con casilla: notas crédito del proveedor */
+#mod-pmtros-tescxp .pmt-opcion {
+    display: flex; align-items: flex-start; gap: 12px; cursor: pointer;
+    padding: 12px 14px; border: 1px solid var(--erp-line); border-radius: 12px; background: var(--erp-surface);
+}
+#mod-pmtros-tescxp .pmt-opcion:hover { border-color: var(--erp-line-strong); }
+#mod-pmtros-tescxp .pmt-opcion:has(input:checked) { border-color: var(--erp-primary); background: var(--erp-soft); }
+#mod-pmtros-tescxp .pmt-opcion input { width: 18px; height: 18px; margin: 1px 0 0; flex: none; accent-color: var(--erp-primary); }
+#mod-pmtros-tescxp .pmt-opcion b { display: block; font-size: 13px; color: var(--erp-strong); }
+#mod-pmtros-tescxp .pmt-opcion small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.45; color: var(--erp-muted); }

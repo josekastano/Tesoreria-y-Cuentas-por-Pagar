@@ -802,6 +802,8 @@ BEGIN
     IF westado_pago = 2 THEN
         PERFORM fun_aplicar_pago_aprobado(wid_factura, wid_cuota, wid_cronograma);
     ELSIF westado_pago = 3 THEN
+        -- (09-dic) Las notas crédito de la cuota vuelven a quedar por aplicar
+        PERFORM fun_liberar_nc_compro(wid_cronograma, wid_factura, wid_cuota, COALESCE(fun_usuario_erp(), 'SISTEMA'), 'El banco rechazó el pago');
         PERFORM fun_cerrar_cronograma_procesado(wid_cronograma);
     END IF;
 
@@ -1393,4 +1395,37 @@ EXCEPTION
         RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, REGEXP_REPLACE(SQLERRM, '^(ERROR:\s*)+', ''));
 END;
 $$
+LANGUAGE PLPGSQL;
+
+
+--------------------------------------------------------------------------------------------------------------------------------------
+-- (09-dic) PARÁMETRO: ¿SE PUEDEN ELEGIR A MANO LAS NOTAS CRÉDITO AL PROGRAMAR?
+-- TRUE: el usuario puede cambiar la sugerencia automática / FALSE: solo automático.
+--------------------------------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fun_update_nc_manual_tescxp (wid_empresa     tab_pmtros_tescxp.id_empresa%TYPE,
+                                                        wind_nc_manual  tab_pmtros_tescxp.ind_nc_manual%TYPE) RETURNS BOOLEAN AS
+$BODY$
+BEGIN
+    IF wid_empresa IS NULL THEN
+        RAISE EXCEPTION 'El ID de la empresa no puede ser nulo.';
+    END IF;
+    IF wind_nc_manual IS NULL THEN
+        RAISE EXCEPTION 'Indique si se pueden elegir a mano las notas crédito.';
+    END IF;
+
+    UPDATE tab_pmtros_tescxp
+    SET    ind_nc_manual = wind_nc_manual
+    WHERE  id_empresa    = wid_empresa
+      AND  ind_borrado   = FALSE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'No existen parámetros de Tesorería para la empresa %.', wid_empresa;
+    END IF;
+
+    RETURN TRUE;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE EXCEPTION '%', fun_mensaje_error(SQLSTATE, SQLERRM);
+END;
+$BODY$
 LANGUAGE PLPGSQL;

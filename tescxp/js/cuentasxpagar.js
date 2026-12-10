@@ -10,6 +10,8 @@ function show(id)          { document.getElementById(id)?.classList.remove('hidd
 function hide(id)          { document.getElementById(id)?.classList.add('hidden'); }
 
 function showFieldError(spanId, mensaje, autoHideMs = 4000) {
+    // (10-dic) El error de cuotas no abre una línea nueva: ocupa la línea de ayuda
+    if (spanId === 'err-new-cuotas') { mostrarErrorCuotas(mensaje); return; }
     const el = document.getElementById(spanId);
     if (!el) return;
     el.textContent = mensaje;
@@ -27,6 +29,28 @@ function clearAllFieldErrors(prefix) {
         el.classList.remove('visible');
         el.textContent = '';
     });
+    if (prefix === 'new') mostrarErrorCuotas('');
+}
+
+// (10-dic) Línea de ayuda del número de cuotas. Muestra la ayuda normal o, si
+// hay un error, el error en rojo EN LA MISMA LÍNEA (alto fijo): el modal no
+// cambia de tamaño ni el mensaje aparece y desaparece solo. El error se quita
+// cuando el número vuelve a ser válido.
+let cuotasHintBase = '';
+function setHintCuotas(texto) {
+    cuotasHintBase = texto || '';
+    mostrarErrorCuotas('');
+}
+function mostrarErrorCuotas(mensaje) {
+    const hint  = document.getElementById('cuotas-hint');
+    const input = document.getElementById('new-num-cuotas');
+    if (!hint) return;
+    const texto = mensaje || cuotasHintBase;
+    hint.innerHTML = mensaje ? `<i class="fas fa-circle-exclamation"></i> ${escapeHtml(mensaje)}` : escapeHtml(texto);
+    hint.title = texto;
+    hint.classList.toggle('con-error', !!mensaje);
+    input?.classList.toggle('input-error', !!mensaje);
+    input?.setAttribute('aria-invalid', mensaje ? 'true' : 'false');
 }
 
 function showToast(message, type = 'success') {
@@ -386,6 +410,11 @@ function updateCuotaPreview() {
         const valorCuota = valorFactura / numCuotas;
         preview.style.display = '';
         preview.innerHTML = `<i class="fas fa-info-circle"></i> Se generarán <strong>${numCuotas}</strong> cuota${numCuotas !== 1 ? 's' : ''} de aproximadamente <strong>${formatCurrency(valorCuota)}</strong> cada una.`;
+    } else if (valorFactura > 0) {
+        // (10-dic) Número vacío o fuera de rango: el aviso se queda (con otro texto)
+        // para que el modal no cambie de tamaño mientras se escribe
+        preview.style.display = '';
+        preview.innerHTML = `<i class="fas fa-info-circle"></i> Escriba entre <strong>1</strong> y <strong>${cond.max}</strong> cuota${cond.max !== 1 ? 's' : ''} para ver el valor de cada una.`;
     } else {
         preview.style.display = 'none';
     }
@@ -464,7 +493,7 @@ function actualizarModalidadPago() {
         input.value = 1;           // el input oculto se envía igual con el formulario
         fijas.style.display = '';
         setText('cuotas-fijas-texto', texto);
-        setText('cuotas-hint', hint);
+        setHintCuotas(hint);
     };
 
     if (cond.estado === 'sin-oc') {
@@ -500,7 +529,7 @@ function actualizarModalidadPago() {
             const actual = parseInt(input.value, 10);
             if (!actual || actual < 1) input.value = 1;
             else if (actual > cond.max) input.value = cond.max;
-            setText('cuotas-hint', `Entre 1 y ${cond.max} cuotas (máximo pactado con el proveedor).`);
+            setHintCuotas(`Entre 1 y ${cond.max} cuotas (máximo pactado con el proveedor).`);
         }
     }
 
@@ -1830,8 +1859,8 @@ function initFacturaModule() {
     document.getElementById('new-fec-emision')?.addEventListener('change', updateVencimientoPreview);
     document.getElementById('new-val-factura')?.addEventListener('input', updateCuotaPreview);
     document.getElementById('new-num-cuotas')?.addEventListener('input', function() {
-        const msg = errorCuotas();
-        if (msg) showFieldError('err-new-cuotas', msg);
+        // (10-dic) Vacío = está escribiendo: no se marca error (al salir se ajusta a 1)
+        mostrarErrorCuotas(this.value.trim() === '' ? '' : errorCuotas());
         updateCuotaPreview();
     });
     // Al salir del campo, se ajusta al rango permitido
@@ -1841,6 +1870,7 @@ function initFacturaModule() {
         const n = parseInt(this.value, 10);
         if (!n || n < 1) this.value = 1;
         else if (n > cond.max) this.value = cond.max;
+        mostrarErrorCuotas('');
         updateCuotaPreview();
     });
 
