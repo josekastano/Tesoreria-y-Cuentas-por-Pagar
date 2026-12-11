@@ -13,23 +13,69 @@ function setText(id, text) { const el = document.getElementById(id); if (el) el.
 function show(id)          { document.getElementById(id)?.classList.remove('hidden'); }
 function hide(id)          { document.getElementById(id)?.classList.add('hidden'); }
 
+// ------------------------------------------------------------
+// (11-dic) Errores de campo SIN mover el modal (ver tcx_modales.css).
+// El mensaje flota debajo del campo (o en lugar de su ayuda) y NO se borra
+// solo: se quita cuando el usuario corrige ese campo (input/change) o al
+// limpiar el formulario. Mientras tanto el campo queda marcado en rojo.
+// Si el error no tiene un campo propio (p. ej. una lista), se quita a los
+// autoHideMs como antes.
+// ------------------------------------------------------------
+function campoDelError(el) {
+    const caja = el.parentElement;
+    if (!caja) return null;
+    return caja.querySelector('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), select, textarea') || null;
+}
+// Selectores propios (botón .form-input con un input oculto, p. ej. la fecha):
+// se marcan en rojo pero el mensaje se quita con el tiempo o al limpiar.
+function marcaDelError(el) {
+    return el.parentElement?.querySelector('button.form-input, .form-input[role="combobox"], .form-input') || null;
+}
+function mostrarFieldError(el, mensaje, autoHideMs) {
+    clearTimeout(el._hideTimer);
+    clearTimeout(el._vaciarTimer);
+    el.textContent = mensaje;
+    el.title = mensaje || '';
+    el.classList.add('visible');
+    el._evento = window.event;   // el mismo evento que lo mostró no lo quita
+    const campo = campoDelError(el);
+    if (!campo) {
+        el._campo = marcaDelError(el);
+        el._campo?.setAttribute('aria-invalid', 'true');
+        el._hideTimer = setTimeout(() => ocultarFieldError(el), autoHideMs || 4000);
+        return;
+    }
+    campo.setAttribute('aria-invalid', 'true');
+    el._campo = campo;
+    if (!campo._quitaError) {
+        campo._quitaError = e => {
+            const err = campo._errorSpan;
+            if (err && err.classList.contains('visible') && err._evento !== e) ocultarFieldError(err);
+        };
+        campo.addEventListener('input',  campo._quitaError);
+        campo.addEventListener('change', campo._quitaError);
+    }
+    campo._errorSpan = el;
+}
+function ocultarFieldError(el, yaMismo = false) {
+    if (!el) return;
+    clearTimeout(el._hideTimer);
+    clearTimeout(el._vaciarTimer);
+    el.classList.remove('visible');
+    el._campo?.removeAttribute('aria-invalid');
+    if (yaMismo) { el.textContent = ''; el.title = ''; }
+    else el._vaciarTimer = setTimeout(() => { el.textContent = ''; el.title = ''; }, 200);   // tras el fundido
+}
+
 function showFieldError(spanId, mensaje, autoHideMs = 4000) {
     const el = document.getElementById(spanId);
     if (!el) return;
-    el.textContent = mensaje;
-    el.classList.add('visible');
-    clearTimeout(el._hideTimer);
-    el._hideTimer = setTimeout(() => {
-        el.classList.remove('visible');
-        setTimeout(() => { el.textContent = ''; }, 300);
-    }, autoHideMs);
+    mostrarFieldError(el, mensaje, autoHideMs);
 }
 
 function clearAllFieldErrors(prefix) {
     document.querySelectorAll(`[id^="err-${prefix}-"]`).forEach(el => {
-        clearTimeout(el._hideTimer);
-        el.classList.remove('visible');
-        el.textContent = '';
+        ocultarFieldError(el, true);
     });
 }
 

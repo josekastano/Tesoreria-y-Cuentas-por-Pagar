@@ -42,10 +42,39 @@
 .erp-modal .required { color: var(--erp-danger); }
 .erp-modal .form-hint { display: block; margin-top: 6px; font-size: 11px; color: var(--erp-muted); }
 .erp-modal .form-label .form-hint { display: inline; margin: 0 0 0 6px; text-transform: none; letter-spacing: 0; font-weight: 600; }
-:where(.erp-modal .field-error) { display: block; }
-.erp-modal .field-error { max-height: 0; overflow: hidden; margin-top: 4px; font-size: 11px; color: var(--erp-danger-ink); transition: max-height .2s; }
-.erp-modal .field-error.visible { max-height: 4rem; }
-.erp-modal .field-error:empty { margin-top: 0; }
+/* (11-dic) Errores de campo SIN mover el modal.
+   Antes el mensaje abría una línea nueva (max-height animado) y el modal
+   cambiaba de tamaño cada vez que aparecía o desaparecía. Ahora:
+     · El mensaje flota justo debajo del campo, en el espacio que ya hay
+       entre filas (position: absolute): no ocupa lugar en el formulario.
+     · Si el campo tiene una ayuda debajo (.field-hint / .form-hint), el
+       error se pone EN LUGAR de la ayuda, en la misma línea.
+     · Una sola línea (el texto completo queda en el title); aparece con
+       un fundido, sin animar el alto.
+     · El campo se marca en rojo (aria-invalid) mientras tenga el error. */
+:where(.erp-modal, .modal-overlay) :has(> .field-error) { position: relative; }
+/* En una grilla, el campo no se estira al alto de la fila: así el mensaje queda pegado a SU campo */
+:where(.erp-modal, .modal-overlay) :is(.form-field, .form-group):has(> .field-error) { align-self: start; }
+:where(.erp-modal, .modal-overlay) .field-error {
+  position: absolute; left: 0; right: 0; top: 100%; z-index: 2;
+  display: block; height: 14px; margin: 1px 0 0; padding: 0;
+  font-size: 11px; line-height: 14px; font-weight: 600; color: var(--erp-danger-ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transition: opacity .15s, visibility 0s .15s;
+}
+:where(.erp-modal, .modal-overlay) .field-error.visible { opacity: 1; visibility: visible; transition: opacity .15s; }
+/* Con ayuda debajo: el error ocupa la línea de la ayuda (y la ayuda se oculta) */
+:where(.erp-modal, .modal-overlay) .field-error:has(+ :is(.field-hint, .form-hint)) { top: auto; bottom: 0; margin: 0; }
+:where(.erp-modal, .modal-overlay) .field-error.visible + :is(.field-hint, .form-hint) { visibility: hidden; }
+/* …y también si la ayuda va antes del error */
+:where(.erp-modal, .modal-overlay) :is(.field-hint, .form-hint) + .field-error { top: auto; bottom: 0; margin: 0; }
+:where(.erp-modal, .modal-overlay) :is(.field-hint, .form-hint):has(+ .field-error.visible) { visibility: hidden; }
+/* Campo con error */
+:where(.erp-modal, .modal-overlay) :is(.form-input, .form-select, select, textarea, input)[aria-invalid="true"] {
+  border-color: var(--erp-danger) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--erp-danger) 12%, transparent);
+}
 .erp-modal textarea.form-input { resize: vertical; min-height: 84px; }
 
 /* ---- Formularios por secciones (y por pestañas con data-erp-pestanas) ----
